@@ -18,6 +18,14 @@
  * that never happens in practice.
  */
 
+// v2 (2026-12-13): CLI only. This directory deploys into the web root
+// with the rest of portal/, so without this anyone could trigger a 17 MB
+// download + index rebuild over HTTP.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 require_once __DIR__ . '/../includes/enrich-radioid.php';
 
 $ok = ttn_radioid_ensure_index(true); // force CSV refresh + index rebuild regardless of current TTL

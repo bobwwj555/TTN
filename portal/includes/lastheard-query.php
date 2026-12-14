@@ -752,7 +752,42 @@ function ttn_lastheard_enrich_events(array &$events): void {
             }
         }
 
-        if ($e['mode'] === 'DMR' && !empty($e['src_id']) && function_exists('ttn_enrich_radioid_user')) {
+        // v18 ("who keyed"): inbound DMR/P25 rows from the CT711 voice-header
+        // parser carry the talker's callsign (or a bare numeric DMR ID when
+        // MMDVM_Bridge couldn't resolve it). Resolve via the LOCAL RadioID
+        // index: numeric -> callsign; callsign -> name/city. The bridge's own
+        // identity (W4BWW / 3147984) is never enriched.
+        $gw = defined('TTN_DMR_GATEWAY_ID') ? (string)TTN_DMR_GATEWAY_ID : '3147984';
+        if (($e['mode'] === 'DMR' || $e['mode'] === 'P25') && function_exists('ttn_radioid_lookup_by_id')
+            && (string)($e['src_id'] ?? '') !== $gw) {
+            try {
+                $cs = trim((string)($e['callsign'] ?? ''));
+                $ri = null;
+                if ($e['mode'] === 'DMR' && ctype_digit($cs) && $cs !== $gw) {
+                    $ri = ttn_radioid_lookup_by_id($cs);          // unresolved DMR ID
+                    if ($ri && !empty($ri['callsign'])) {
+                        $e['src_id'] = $e['src_id'] ?: $cs;
+                        $e['callsign'] = $ri['callsign'];
+                    }
+                } elseif ($cs !== '' && !ctype_digit($cs) && empty($e['src_id'])
+                          && function_exists('ttn_enrich_radioid_by_callsign')) {
+                    $recs = ttn_enrich_radioid_by_callsign($cs);   // callsign -> name/city
+                    $ri = $recs[0] ?? null;
+                }
+                if ($ri) {
+                    $e['enrich']['radioid'] = [
+                        'name'  => $ri['name'] ?: null,
+                        'city'  => $ri['city'] ?: null,
+                        'state' => $ri['state'] ?: null,
+                    ];
+                }
+            } catch (\Throwable $ex) {
+                error_log('[lastheard] radioid callsign enrichment failed: ' . $ex->getMessage());
+            }
+        }
+
+        if ($e['mode'] === 'DMR' && !empty($e['src_id']) && empty($e['enrich']['radioid'])
+            && (string)$e['src_id'] !== $gw && function_exists('ttn_enrich_radioid_user')) {
             try {
                 $ri = ttn_enrich_radioid_user((string)$e['src_id']);
                 if ($ri) {

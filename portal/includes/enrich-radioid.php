@@ -130,9 +130,22 @@
  * path via a missing cron entry.
  */
 
+/*
+ * v4 (2026-12-13 23:40, "who keyed" item):
+ * - Files moved out of /tmp to /var/lib/ttn/radioid/: Apache on Debian
+ *   runs with PrivateTmp, so a CLI refresh writing /tmp was invisible to
+ *   the web process (and /tmp is wiped on reboot).
+ * - The request path NEVER downloads or rebuilds any more. Lookups read
+ *   the index if it exists; only cron/refresh-radioid-dump.php (weekly
+ *   systemd timer on CT713, CLI only) refreshes it.
+ * - Live per-ID radioid.net API fallback is OFF by default (local first);
+ *   define('TTN_RADIOID_LIVE_FALLBACK', true) to re-enable.
+ * - The gateway's own ID (TTN_DMR_GATEWAY_ID, 3147984) is never looked up.
+ */
+if (!defined('TTN_RADIOID_DIR')) define('TTN_RADIOID_DIR', '/var/lib/ttn/radioid');
 define('TTN_RADIOID_DUMP_URL', 'https://database.radioid.net/static/user.csv');
-define('TTN_RADIOID_DUMP_FILE', '/tmp/ttn_radioid_user_dump.csv');
-define('TTN_RADIOID_INDEX_FILE', '/tmp/ttn_radioid_user.sqlite');
+define('TTN_RADIOID_DUMP_FILE', TTN_RADIOID_DIR . '/user.csv');
+define('TTN_RADIOID_INDEX_FILE', TTN_RADIOID_DIR . '/user.sqlite');
 define('TTN_RADIOID_DUMP_TTL', 604800); // 7 days -- matches pistar-lastqso's confirmed refresh cadence
 
 function ttn_enrich_radioid_user(string $radio_id): ?array {
@@ -160,9 +173,9 @@ function ttn_enrich_radioid_by_callsign(string $callsign): array {
     $key = strtoupper(trim($callsign));
     $result = ttn_radioid_index_lookup_by_callsign($key);
 
-    // Index has no matching row (or isn't available at all) -- fall
-    // back to the live API, same as the by-ID path.
-    if (!$result) {
+    // Index has no matching row (or isn't available at all) -- live API
+    // only if explicitly enabled (v4: local first).
+    if (!$result && ttn_radioid_live_fallback()) {
         $result = ttn_fetch_radioid('callsign', $key, true);
     }
 
@@ -182,7 +195,17 @@ function ttn_radioid_lookup_by_id(string $radio_id): ?array {
         return $indexed;
     }
 
-    return ttn_fetch_radioid('id', $radio_id);
+    return ttn_radioid_live_fallback() ? ttn_fetch_radioid('id', $radio_id) : null;
+}
+
+/** v4: local index only, unless explicitly re-enabled. */
+function ttn_radioid_live_fallback(): bool {
+    return defined('TTN_RADIOID_LIVE_FALLBACK') && TTN_RADIOID_LIVE_FALLBACK;
+}
+
+/** v4: request-path readiness -- never downloads or builds. */
+function ttn_radioid_index_ready(): bool {
+    return class_exists('SQLite3') && file_exists(TTN_RADIOID_INDEX_FILE);
 }
 
 /**
@@ -193,12 +216,15 @@ function ttn_radioid_lookup_by_id(string $radio_id): ?array {
  * ttn_radioid_ensure_index() -- lookups never read this file directly.
  */
 function ttn_radioid_ensure_dump(bool $force = false): bool {
+    if (!is_dir(TTN_RADIOID_DIR)) {
+        @mkdir(TTN_RADIOID_DIR, 0755, true);
+    }
     $fresh = file_exists(TTN_RADIOID_DUMP_FILE) && (time() - filemtime(TTN_RADIOID_DUMP_FILE)) < TTN_RADIOID_DUMP_TTL;
     if ($fresh && !$force) {
         return true;
     }
 
-    $ctx = stream_context_create(['http' => ['timeout' => 30, 'user_agent' => 'TTN-Portal/1.0']]);
+    $ctx = stream_context_create(['http' => ['timeout' => 120, 'user_agent' => 'TTN-Portal/1.0']]);
     $raw = @file_get_contents(TTN_RADIOID_DUMP_URL, false, $ctx);
 
     if ($raw === false || strlen($raw) < 1000) {
@@ -328,7 +354,7 @@ function ttn_radioid_build_index_from_csv(string $csv_path, string $index_path):
 }
 
 function ttn_radioid_index_lookup_by_id(string $radio_id): ?array {
-    if (!ttn_radioid_ensure_index()) {
+    if (!ttn_radioid_index_ready()) {   // v4: never build on the request path
         return null;
     }
 
@@ -351,7 +377,7 @@ function ttn_radioid_index_lookup_by_id(string $radio_id): ?array {
 }
 
 function ttn_radioid_index_lookup_by_callsign(string $callsign): array {
-    if (!ttn_radioid_ensure_index()) {
+    if (!ttn_radioid_index_ready()) {   // v4: never build on the request path
         return [];
     }
 
