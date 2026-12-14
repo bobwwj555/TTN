@@ -128,8 +128,10 @@ foreach (['enrich-allstarlink.php', 'enrich-radioid.php', 'enrich-qrz.php'] as $
 unset($ttn_enrich_file, $ttn_enrich_path);
 
 require_once __DIR__ . '/includes/lastheard-query.php';
+require_once __DIR__ . '/includes/lh-access.php';   // v14: public vs login split
 
-$events = ttn_lastheard_events(3);
+$events = ttn_lh_public_events(ttn_lastheard_events(3));
+$lh_access = ttn_lh_allowed_features();
 $keyed  = ttn_lastheard_currently_keyed();
 
 $page_title = 'Last Heard';
@@ -158,7 +160,10 @@ require_once TTN_INCLUDES . '/header.php'; // confirmed via grep on the live ind
 .lh-table .desc .sub{color:var(--t3);font-size:0.75rem}
 .lh-empty{color:var(--t3);font-size:0.85rem;padding:1rem}
 .lh-tools{display:flex;gap:1rem;align-items:center;margin-top:1rem;font-size:0.85rem;color:var(--t3);flex-wrap:wrap}
-.lh-tools select,.lh-tools button{background:var(--panel);color:inherit;border:1px solid var(--border2);padding:0.3rem 0.6rem}
+.lh-tools select,.lh-tools button,.lh-tools input{background:var(--panel);color:inherit;border:1px solid var(--border2);padding:0.3rem 0.6rem}
+.lh-chips{display:flex;gap:0.35rem;flex-wrap:wrap}
+.lh-chips .chip{border-radius:1rem;font-size:0.75rem;cursor:pointer}
+.lh-chips .chip.on{border-color:var(--green);color:var(--green)}
 .lh-more{text-align:center;padding:0.8rem}
 .lh-grp{display:inline-block;font-size:0.7rem;padding:0 0.4rem;border:1px solid var(--border2);color:var(--t3);margin-left:0.4rem}
 .lh-grp.ext{border-color:var(--amber);color:var(--amber)}
@@ -170,16 +175,26 @@ require_once TTN_INCLUDES . '/header.php'; // confirmed via grep on the live ind
 </style>
 <div class="lh-wrap">
   <h1>Last Heard</h1>
-  <p style="color:var(--t3)">Rolling 3-day public window. <span id="lh-updated"></span></p>
+  <p style="color:var(--t3)">Last 3 days public; older history for signed-in operators. <span id="lh-updated"></span></p>
 
   <div class="lh-keyed" id="lh-keyed"></div>
 
   <div class="lh-tools">
-    <label>Show <select id="lh-filter">
-      <option value="all">All traffic</option>
-      <option value="ttn">TTN only</option>
-      <option value="ext">Linked groups only</option>
-    </select></label>
+    <div class="lh-chips" id="lh-chips">
+      <button class="chip on" data-f="all">All</button>
+      <button class="chip" data-f="AllStar">AllStar</button>
+      <button class="chip" data-f="DMR">DMR</button>
+      <button class="chip" data-f="P25">P25</button>
+      <button class="chip" data-f="ttn">TTN</button>
+      <button class="chip" data-f="ext">Linked</button>
+    </div>
+    <input id="lh-search" type="search" placeholder="Callsign or node" autocomplete="off">
+    <select id="lh-days" style="display:none">
+      <option value="3">3 days</option>
+      <option value="7">7 days</option>
+      <option value="30">30 days</option>
+      <option value="90">90 days</option>
+    </select>
     <span id="lh-count"></span>
   </div>
 
@@ -193,6 +208,8 @@ require_once TTN_INCLUDES . '/header.php'; // confirmed via grep on the live ind
 <script>
 const seedEvents = <?= json_encode($events) ?>;
 const seedKeyed  = <?= json_encode($keyed) ?>;
+const lhAccess   = <?= json_encode($lh_access) ?>;   // v14: feature keys this visitor may use
+let lhDays = 3;
 
 function qrzLink(call) {
     // Raw callsign -> a link to its QRZ.com listing. Returns the plain
@@ -324,11 +341,22 @@ function enrichSummary(e) {
 // ptt_log fallback carry no tag and count as "all" only).
 let lhShown = 100;
 let lhLast = [];
+// v14: filter chips (mode / TTN / Linked) + callsign-or-node search, on
+// whatever window this visitor is allowed (public: 3 days).
+let lhChip = 'all';
 function lhFilter(events) {
-    const f = document.getElementById('lh-filter').value;
-    if (f === 'all') return events;
-    return events.filter(e => e.mode === 'AllStar' && e.group
-        && (f === 'ttn' ? e.group === 'ttn' : e.group !== 'ttn'));
+    const q = (document.getElementById('lh-search').value || '').trim().toUpperCase();
+    return events.filter(e => {
+        if (lhChip === 'AllStar' || lhChip === 'DMR' || lhChip === 'P25') {
+            if (e.mode !== lhChip) return false;
+        } else if (lhChip === 'ttn') {
+            if (!(e.mode === 'AllStar' && e.group === 'ttn')) return false;
+        } else if (lhChip === 'ext') {
+            if (!(e.mode === 'AllStar' && e.group && e.group !== 'ttn')) return false;
+        }
+        if (!q) return true;
+        return [e.callsign, e.link_owner, e.detail].some(v => v && String(v).toUpperCase().includes(q));
+    });
 }
 // v17: linked non-TTN node as talker line -- "WA4ADT 40245 (link)". The
 // "(link)" carries a hover/tap tooltip (via label, nodes behind, group);
@@ -414,7 +442,17 @@ function renderFeed(allEvents) {
 
 renderKeyed(seedKeyed);
 renderFeed(seedEvents);
-document.getElementById('lh-filter').addEventListener('change', () => { lhShown = 100; renderFeed(lhLast); });
+document.querySelectorAll('#lh-chips .chip').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('#lh-chips .chip').forEach(x => x.classList.remove('on'));
+    b.classList.add('on'); lhChip = b.dataset.f; lhShown = 100; renderFeed(lhLast);
+}));
+document.getElementById('lh-search').addEventListener('input', () => { lhShown = 100; renderFeed(lhLast); });
+// v14: older history only for the 'history' tier (the API enforces it too)
+if (lhAccess.includes('history')) {
+    const d = document.getElementById('lh-days');
+    d.style.display = '';
+    d.addEventListener('change', () => { lhDays = parseInt(d.value, 10) || 3; lhShown = 100; refresh(); });
+}
 
 // v13: rollup panel -- the feed only returns `rollup` to a logged-in
 // session, so anonymous visitors simply never see this section.
@@ -435,7 +473,7 @@ document.getElementById('lh-updated').textContent = 'Updated ' + new Date().toLo
 async function refresh() {
     try {
         // ASSUMPTION: fetch path -- adjust if api/ isn't served at /api/ off this page's own path.
-        const res = await fetch('/api/lastheard-feed.php?days=3');
+        const res = await fetch('/api/lastheard-feed.php?days=' + lhDays);
         if (!res.ok) return;
         const data = await res.json();
         renderKeyed(data.currently_keyed);

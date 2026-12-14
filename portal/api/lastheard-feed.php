@@ -59,29 +59,25 @@ foreach (['enrich-allstarlink.php', 'enrich-radioid.php', 'enrich-qrz.php'] as $
 unset($ttn_enrich_file, $ttn_enrich_path);
 
 require_once __DIR__ . '/../includes/lastheard-query.php';
+require_once __DIR__ . '/../includes/lh-access.php';   // v8: tier gate
 
 header('Content-Type: application/json');
 
-$days = isset($_GET['days']) ? max(1, (int)$_GET['days']) : 3;
-
-// ASSUMPTION: session/login check -- swap for auth.php's actual helper.
-if (session_status() !== PHP_SESSION_ACTIVE) {
-    @session_start();
-}
-$is_logged_in = !empty($_SESSION['operator_id']);
-if ($days > 3 && !$is_logged_in) {
-    $days = 3;
-}
+// v8 (2026-12-13 23:20): public = 3 days; older needs the 'history' tier;
+// drill-down fields only with 'row_drilldown'; rollup with 'rollup'.
+// See includes/lh-access.php -- Bobby assigns features to tiers there.
+$days = ttn_lh_allowed_days(isset($_GET['days']) ? (int)$_GET['days'] : 3);
 
 $out = [
     'window_days'     => $days,
     'generated_at'    => date('c'),
-    'events'          => ttn_lastheard_events($days),
+    'events'          => ttn_lh_public_events(ttn_lastheard_events($days)),
     'currently_keyed' => ttn_lastheard_currently_keyed(),
+    'access'          => ttn_lh_allowed_features(),
 ];
 // v7 (2026-12-13): per-group rollup from the hub logger, logged-in only
 // (same gate as >3-day history). ?rollup=day|week
-if ($is_logged_in && isset($_GET['rollup'])) {
+if (isset($_GET['rollup']) && ttn_lh_can('rollup')) {
     $period = $_GET['rollup'] === 'week' ? 'week' : 'day';
     $out['rollup'] = ttn_lastheard_rollup($period, $period === 'week' ? 56 : 14);
 }
