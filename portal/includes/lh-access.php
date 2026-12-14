@@ -50,6 +50,7 @@ const TTN_LH_FEATURE_TIER_DEFAULTS = [
     'untagged_report'  => 'ops',
     'collector_status' => 'ops',     // per-node collector status
     'collector_tokens' => 'root',
+    'qrz'              => 'monitor', // QRZ name/location on rows (local cache); never public
 ];
 
 const TTN_LH_PUBLIC_DAYS = 3;

@@ -863,6 +863,21 @@ function ttn_lastheard_enrich_events(array &$events): void {
                 error_log('[lastheard] radioid enrichment failed: ' . $ex->getMessage());
             }
         }
+
+        // v21 (2026-12-14): QRZ name/location from the local cache, for
+        // signed-in viewers only (QRZ data isn't for republishing on the
+        // public page). Only when radioid.net didn't already name them.
+        if (empty($e['enrich']['radioid']['name']) && !empty($e['callsign'])
+            && function_exists('ttn_qrz_cached') && function_exists('ttn_lh_can') && ttn_lh_can('qrz')) {
+            try {
+                $q = ttn_qrz_cached((string)$e['callsign']);
+                if ($q) {
+                    $e['enrich']['qrz'] = $q;
+                }
+            } catch (\Throwable $ex) {
+                error_log('[lastheard] qrz enrichment failed: ' . $ex->getMessage());
+            }
+        }
     }
     unset($e);
 }

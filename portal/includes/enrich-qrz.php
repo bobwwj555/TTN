@@ -30,12 +30,81 @@
  * Change the constant below if you want it elsewhere.
  */
 
-define('TTN_QRZ_CRED_FILE', '/etc/ttn/qrz_credentials.ini');
+define('TTN_QRZ_CRED_FILE', '/etc/ttn/qrz_credentials.ini');   // old location, still read as a fallback
 define('TTN_QRZ_SESSION_CACHE', '/tmp/ttn_qrz_session.json');
+define('TTN_QRZ_FAIL_MARK', '/tmp/ttn_qrz_login_failed');      // v2: back off 15 min after a failed login
+define('TTN_QRZ_TTL_FOUND', 30 * 86400);
+define('TTN_QRZ_TTL_MISSING', 7 * 86400);
+define('TTN_QRZ_FETCH_PER_REQUEST', 5);                        // new QRZ lookups per page load, at most
+
+/**
+ * v2 (2026-12-14): local cache. Last Heard calls this, never QRZ directly.
+ * Returns the cached record (or null) and asks QRZ only for callsigns that
+ * aren't cached or are past their TTL, at most TTN_QRZ_FETCH_PER_REQUEST per
+ * request. Anything not fetched this time is picked up by later page loads.
+ * Needs table lh_qrz_cache (migrations/lh_qrz_cache.sql).
+ */
+function ttn_qrz_normalize(string $call): ?string {
+    $c = strtoupper(trim($call));
+    $c = preg_split('#[-/ ]#', $c)[0];          // W4BWW-L, W4BWW/M -> W4BWW
+    return preg_match('/^(?=.*\d)[A-Z0-9]{3,7}$/', $c) && !ctype_digit($c) ? $c : null;
+}
+
+function ttn_qrz_cached(string $call, bool $may_fetch = true): ?array {
+    static $fetched = 0, $memo = [];
+    $c = ttn_qrz_normalize($call);
+    if ($c === null) {
+        return null;
+    }
+    if (array_key_exists($c, $memo)) {
+        return $memo[$c];
+    }
+    try {
+        $row = db_row("SELECT found, name, location, grid, UNIX_TIMESTAMP(fetched_at) AS t FROM lh_qrz_cache WHERE callsign = ?", [$c]);
+    } catch (\Throwable $e) {
+        return $memo[$c] = null;               // table not created yet
+    }
+    $fresh = $row && (time() - (int)$row['t']) < ($row['found'] ? TTN_QRZ_TTL_FOUND : TTN_QRZ_TTL_MISSING);
+    if (!$fresh && $may_fetch && $fetched < TTN_QRZ_FETCH_PER_REQUEST && ttn_qrz_session_ok()
+        && ttn_qrz_credentials()[0]) {
+        $fetched++;
+        $GLOBALS['ttn_qrz_error'] = false;
+        $q = ttn_qrz_lookup($c);
+        if ($q !== null || empty($GLOBALS['ttn_qrz_error'])) {   // cache "not found" only when QRZ really answered
+            db_execute("REPLACE INTO lh_qrz_cache (callsign, found, name, location, grid, fetched_at) VALUES (?,?,?,?,?,NOW())",
+                [$c, $q ? 1 : 0, $q['name'] ?? null, isset($q['location']) ? trim($q['location'], ' ,') : null, $q['grid'] ?? null]);
+            $row = ['found' => $q ? 1 : 0, 'name' => $q['name'] ?? null,
+                    'location' => isset($q['location']) ? trim($q['location'], ' ,') : null, 'grid' => $q['grid'] ?? null];
+        }
+    }
+    if (!$row || !$row['found']) {
+        return $memo[$c] = null;
+    }
+    return $memo[$c] = ['name' => $row['name'] ?: null, 'location' => $row['location'] ?: null, 'grid' => $row['grid'] ?: null];
+}
+
+/** false for 15 minutes after a failed QRZ login, so a bad password can't hammer QRZ. */
+function ttn_qrz_session_ok(): bool {
+    return !(file_exists(TTN_QRZ_FAIL_MARK) && time() - filemtime(TTN_QRZ_FAIL_MARK) < 900);
+}
+
+/** v2: credentials from the admin API Credentials page (/etc/ttn/credentials.ini [qrz]), old file as fallback. */
+function ttn_qrz_credentials(): array {
+    if (!function_exists('ttn_credentials_read_section') && defined('TTN_INCLUDES') && file_exists(TTN_INCLUDES . '/credentials-ini.php')) {
+        require_once TTN_INCLUDES . '/credentials-ini.php';
+    }
+    $c = function_exists('ttn_credentials_read_section') ? ttn_credentials_read_section('qrz') : [];
+    if (empty($c['username']) && file_exists(TTN_QRZ_CRED_FILE)) {
+        $old = @parse_ini_file(TTN_QRZ_CRED_FILE, true);
+        $c = $old['qrz'] ?? [];
+    }
+    return [$c['username'] ?? null, $c['password'] ?? null];
+}
 
 function ttn_qrz_lookup(string $callsign): ?array {
     $session_key = ttn_qrz_get_session_key();
     if (!$session_key) {
+        $GLOBALS['ttn_qrz_error'] = true;
         return null; // no credentials configured yet, or login failed -- silent no-op
     }
 
@@ -65,12 +134,7 @@ function ttn_qrz_get_session_key(bool $force_relogin = false): ?string {
         }
     }
 
-    if (!file_exists(TTN_QRZ_CRED_FILE)) {
-        return null; // not configured yet -- expected until Bobby fills this in
-    }
-    $conf = parse_ini_file(TTN_QRZ_CRED_FILE, true);
-    $user = $conf['qrz']['username'] ?? null;
-    $pass = $conf['qrz']['password'] ?? null;
+    [$user, $pass] = ttn_qrz_credentials();      // v2: same place the admin page saves them
     if (!$user || !$pass) {
         return null;
     }
@@ -79,6 +143,7 @@ function ttn_qrz_get_session_key(bool $force_relogin = false): ?string {
     $ctx = stream_context_create(['http' => ['timeout' => 5, 'user_agent' => 'TTN-Portal/1.0']]);
     $xml = @file_get_contents($url, false, $ctx);
     if ($xml === false) {
+        @touch(TTN_QRZ_FAIL_MARK);
         return null;
     }
 
@@ -86,8 +151,10 @@ function ttn_qrz_get_session_key(bool $force_relogin = false): ?string {
     $key = (string)($parsed->Session->Key ?? '');
     if (!$key) {
         error_log('[qrz] login failed: ' . (string)($parsed->Session->Error ?? 'unknown error'));
+        @touch(TTN_QRZ_FAIL_MARK);
         return null;
     }
+    @unlink(TTN_QRZ_FAIL_MARK);
 
     @file_put_contents(TTN_QRZ_SESSION_CACHE, json_encode(['key' => $key, 'obtained_at' => time()]));
     return $key;
@@ -98,6 +165,7 @@ function ttn_qrz_query(string $session_key, string $callsign) {
     $ctx = stream_context_create(['http' => ['timeout' => 5, 'user_agent' => 'TTN-Portal/1.0']]);
     $xml = @file_get_contents($url, false, $ctx);
     if ($xml === false) {
+        $GLOBALS['ttn_qrz_error'] = true;
         return null;
     }
 
@@ -107,7 +175,11 @@ function ttn_qrz_query(string $session_key, string $callsign) {
         return 'INVALID_SESSION';
     }
     if (!isset($parsed->Callsign)) {
-        return null; // not found, or some other lookup-level error
+        if ($error && stripos($error, 'not found') === false) {
+            $GLOBALS['ttn_qrz_error'] = true;   // v2: e.g. subscription required -- don't cache as "not found"
+            error_log('[qrz] lookup error: ' . $error);
+        }
+        return null;
     }
 
     return [
