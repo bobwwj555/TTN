@@ -25,6 +25,14 @@
  * A feature set to 'public' needs no login; an unknown feature is denied.
  */
 
+// v2 (2026-12-13 23:50): use the portal's real login session. The portal
+// names its session (TTN_SESSION_NAME, includes/auth.php); a bare
+// session_start() opened PHP's default session instead, so signed-in
+// users were treated as public on Last Heard.
+if (defined('TTN_INCLUDES') && file_exists(TTN_INCLUDES . '/auth.php')) {
+    require_once TTN_INCLUDES . '/auth.php';
+}
+
 const TTN_LH_FEATURE_TIER_DEFAULTS = [
     // built now
     'history'          => 'monitor', // Last Heard older than 3 days
@@ -32,7 +40,8 @@ const TTN_LH_FEATURE_TIER_DEFAULTS = [
     'row_drilldown'    => 'ops',     // source radio ID, node path (via label, nodes behind link, group), which TTN nodes heard it, notes
     // reserved -- gate exists, feature not built yet
     'callsign_history' => 'monitor', // per-callsign history pages
-    'notes'            => 'monitor', // annotate rows (monitor-annotate tier)
+    'notes'            => 'monitor', // add notes to rows (monitor-annotate tier) -- built v2
+    'corrections'      => 'ops',     // correct a row's callsign, withdraw a correction -- built v2
     'ip_addresses'     => 'root',    // every IP: node connections, Icecast listeners, guest book raw entries
     'guestbook_raw'    => 'root',
     'admin_page'       => 'ops',     // corrections, notes, review queue
@@ -90,6 +99,13 @@ function ttn_lh_can(string $feature): bool {
     return $role !== null && ttn_lh_has_role($role);
 }
 
+/** v2: events for the feed/page -- corrections applied, notes counted. */
+function ttn_lh_feed_events(int $days): array {
+    $events = ttn_lastheard_events($days);
+    ttn_lh_apply_annotations($events, ttn_lh_can('row_drilldown'));
+    return $events;
+}
+
 /** Feature keys the current visitor may use (sent to the page's JS). */
 function ttn_lh_allowed_features(): array {
     $keys = array_keys(TTN_LH_FEATURE_TIER_DEFAULTS);
@@ -116,7 +132,7 @@ function ttn_lh_public_events(array $events): array {
     if (ttn_lh_can('row_drilldown')) {
         return $events;
     }
-    $drill = ['src_id', 'behind_count', 'via_label', 'group_confidence', 'talker_node'];
+    $drill = ['src_id', 'behind_count', 'via_label', 'group_confidence', 'talker_node', 'hub_id', 'note_count'];
     foreach ($events as &$e) {
         foreach ($drill as $k) {
             unset($e[$k]);

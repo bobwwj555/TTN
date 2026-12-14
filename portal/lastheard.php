@@ -130,7 +130,7 @@ unset($ttn_enrich_file, $ttn_enrich_path);
 require_once __DIR__ . '/includes/lastheard-query.php';
 require_once __DIR__ . '/includes/lh-access.php';   // v14: public vs login split
 
-$events = ttn_lh_public_events(ttn_lastheard_events(3));
+$events = ttn_lh_public_events(ttn_lh_feed_events(3));
 $lh_access = ttn_lh_allowed_features();
 $keyed  = ttn_lastheard_currently_keyed();
 
@@ -170,6 +170,15 @@ require_once TTN_INCLUDES . '/header.php'; // confirmed via grep on the live ind
 .lh-tip{position:relative;color:var(--t3);border-bottom:1px dotted currentColor;cursor:help;outline:none}
 .lh-tip:hover::after,.lh-tip:focus::after{content:attr(data-tip);position:absolute;left:0;top:120%;z-index:5;background:var(--panel);border:1px solid var(--border2);padding:0.35rem 0.55rem;white-space:nowrap;font-size:0.75rem;color:var(--t1, #ddd);font-weight:400}
 .lh-rollup{margin-top:2rem}
+.lh-table tbody tr.lh-click{cursor:pointer}
+.lh-table tr.lh-detail td{background:rgba(255,255,255,0.03);font-size:0.8rem}
+.lh-dd{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:0.8rem 1.5rem;padding:0.4rem 0}
+.lh-dd h5{margin:0 0 0.3rem;font-size:0.7rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--t3)}
+.lh-dd .kv{color:var(--t3)} .lh-dd .kv b{color:var(--t1, #ddd);font-weight:400}
+.lh-dd textarea,.lh-dd input{width:100%;box-sizing:border-box;background:var(--panel);color:inherit;border:1px solid var(--border2);padding:0.3rem}
+.lh-dd button{background:var(--panel);color:inherit;border:1px solid var(--border2);padding:0.25rem 0.6rem;cursor:pointer;margin-top:0.3rem}
+.lh-ann{border-left:2px solid var(--border2);padding:0.2rem 0.5rem;margin:0.3rem 0}
+.lh-ann.off{opacity:0.5;text-decoration:line-through}
 .lh-feed a.call-link,.lh-keyed a.call-link{color:inherit;text-decoration:none;border-bottom:1px dotted currentColor}
 .lh-feed a.call-link:hover,.lh-keyed a.call-link:hover{text-decoration:none;border-bottom-style:solid}
 </style>
@@ -399,6 +408,81 @@ function linkTalker(owner, node, e) {
     const t = tip.length ? ` data-tip="${escAttr(tip.join(' · '))}" tabindex="0"` : '';
     return `${owner ? qrzLink(owner) + ' ' : ''}${node} <span class="lh-tip"${t}>(link)</span>`;
 }
+// v16: row drill-down (row_drilldown tier). Click a row -> detail panel
+// under it: times, IDs, via / nodes behind the link, TTN nodes linked at
+// the time, notes and corrections. The panel survives the 5 s refresh,
+// and the refresh pauses while you're typing in it.
+let lhRowsShown = [];
+let lhOpen = null;          // {key, html}
+let lhCsrf = null;
+function lhEsc(t) { return t == null ? '' : String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function lhWireDrill() {
+    document.querySelectorAll('#lh-feed tr.lh-click').forEach(tr => tr.addEventListener('click', () => lhToggle(tr)));
+    if (lhOpen) {
+        const tr = [...document.querySelectorAll('#lh-feed tr.lh-click')].find(t => t.dataset.key === lhOpen.key);
+        if (tr) tr.insertAdjacentHTML('afterend', lhOpen.html), lhWireForms(tr.dataset.key, tr.dataset.hub);
+        else lhOpen = null;
+    }
+}
+function lhPanelBusy() {
+    const a = document.activeElement;
+    return a && a.closest && a.closest('tr.lh-detail') && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT');
+}
+async function lhToggle(tr) {
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains('lh-detail')) { next.remove(); lhOpen = null; return; }
+    document.querySelectorAll('#lh-feed tr.lh-detail').forEach(x => x.remove());
+    await lhLoadPanel(tr.dataset.key, tr.dataset.hub);
+}
+async function lhLoadPanel(key, hub) {
+    const e = lhRowsShown.find(x => x.event_key === key) || {};
+    let d = {};
+    try {
+        const r = await fetch(`/api/lastheard-row.php?key=${encodeURIComponent(key)}&hub_id=${encodeURIComponent(hub || '')}`);
+        d = await r.json();
+    } catch (err) { d = { error: 'could not load detail' }; }
+    lhCsrf = d.csrf || lhCsrf;
+    const kv = (k, v) => v == null || v === '' || (Array.isArray(v) && !v.length) ? '' : `<div class="kv">${k}: <b>${lhEsc(Array.isArray(v) ? v.join(', ') : v)}</b></div>`;
+    const h = d.hub || {};
+    const behind = (h.behind || []).map(n => n + (h.behind_info && h.behind_info[n] ? ` ${h.behind_info[n].call}` : ''));
+    const anns = (d.annotations || []).map(a => `<div class="lh-ann${a.kind === 'correction' && a.active != 1 ? ' off' : ''}">
+        ${a.kind === 'correction' ? `<b>Correction</b> callsign → ${lhEsc(a.value)}${a.body ? ' — ' + lhEsc(a.body) : ''}` : lhEsc(a.body)}
+        <div class="kv">${lhEsc(a.author_call)} · ${lhEsc(a.created_at)}${a.kind === 'correction' && a.active == 1 && d.can && d.can.corrections ? ` · <button data-withdraw="${a.id}">withdraw</button>` : ''}</div></div>`).join('');
+    const html = `<tr class="lh-detail"><td colspan="6"><div class="lh-dd">
+        <div><h5>Transmission</h5>${kv('Mode', e.mode)}${kv(e.mode === 'AllStar' ? 'Node' : 'Talkgroup', e.detail)}${kv('Start (UTC)', e.connected_at)}${kv('End (UTC)', e.disconnected_at || h.end)}${kv('Duration', e.duration_s != null ? fmtDur(e.duration_s) : null)}${kv('End reason', h.end_reason)}${kv('Source radio ID', e.src_id)}${kv('Talker', h.talker_call || h.talker)}${kv('Talker source', e.talker_source || h.talker_source)}${kv('Relayed to', e.relayed_to)}${kv('Carried to', e.carried_to)}</div>
+        <div><h5>Node path</h5>${kv('Via', e.via_label || h.via_label)}${kv('Group', (e.group_label || h.group_label) ? `${e.group_label || h.group_label} (${e.group_confidence || h.group_confidence || '?'})` : null)}${kv('Nodes behind link', behind)}${kv('TTN nodes linked then', h.ttn_linked)}${kv('Nodes in hub tree', h.tree ? h.tree.length : null)}${d.error ? `<div class="kv">${lhEsc(d.error)}</div>` : ''}</div>
+        <div><h5>Notes & corrections</h5>${anns || '<div class="kv">None yet.</div>'}${d.annotations_error ? `<div class="kv">${lhEsc(d.annotations_error)}</div>` : ''}
+          ${d.can && d.can.notes ? `<textarea rows="2" class="lh-note" placeholder="Add a note"></textarea><button class="lh-note-save">Save note</button>` : ''}
+          ${d.can && d.can.corrections ? `<input class="lh-corr" placeholder="Correct callsign to…"><input class="lh-corr-why" placeholder="Why (optional)"><button class="lh-corr-save">Save correction</button>` : ''}
+          <div class="kv lh-msg"></div></div>
+    </div></td></tr>`;
+    const tr = [...document.querySelectorAll('#lh-feed tr.lh-click')].find(t => t.dataset.key === key);
+    document.querySelectorAll('#lh-feed tr.lh-detail').forEach(x => x.remove());
+    if (!tr) return;
+    tr.insertAdjacentHTML('afterend', html);
+    lhOpen = { key, html };
+    lhWireForms(key, hub);
+}
+function lhWireForms(key, hub) {
+    const panel = [...document.querySelectorAll('#lh-feed tr.lh-detail')][0];
+    if (!panel) return;
+    const post = async (fields) => {
+        const fd = new FormData();
+        Object.entries(Object.assign({ key, csrf_token: lhCsrf }, fields)).forEach(([k, v]) => fd.append(k, v));
+        const r = await fetch('/api/lastheard-row.php', { method: 'POST', body: fd });
+        const j = await r.json().catch(() => ({ error: 'save failed' }));
+        lhCsrf = j.csrf || lhCsrf;
+        if (j.ok) { await lhLoadPanel(key, hub); refresh(); }
+        else panel.querySelector('.lh-msg').textContent = j.error || 'save failed';
+    };
+    const ns = panel.querySelector('.lh-note-save');
+    if (ns) ns.addEventListener('click', ev => { ev.stopPropagation(); post({ action: 'note', body: panel.querySelector('.lh-note').value }); });
+    const cs = panel.querySelector('.lh-corr-save');
+    if (cs) cs.addEventListener('click', ev => { ev.stopPropagation(); post({ action: 'correction', value: panel.querySelector('.lh-corr').value, body: panel.querySelector('.lh-corr-why').value }); });
+    panel.querySelectorAll('[data-withdraw]').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); post({ action: 'withdraw', id: b.dataset.withdraw }); }));
+    panel.addEventListener('click', ev => ev.stopPropagation());
+}
+
 function fmtDur(s) {
     if (s === null || s === undefined) return '';
     s = Math.round(s);
@@ -455,9 +539,12 @@ function renderFeed(allEvents) {
             : (e.relayed_via_link_node
                 ? `<div class="sub">Relayed via EchoLink link node ${e.relayed_via_link_node} — remote station unknown</div>`
                 : '');
+        const canDrill = lhAccess.includes('row_drilldown');
+        const badges = (e.corrected ? ' <span class="lh-grp">corrected</span>' : '')
+            + (e.note_count ? ` <span class="lh-grp">${e.note_count} note${e.note_count > 1 ? 's' : ''}</span>` : '');
         return `
-        <tr>
-            <td class="mode">${e.mode}</td>
+        <tr${canDrill ? ` class="lh-click" data-key="${escAttr(e.event_key || '')}" data-hub="${e.hub_id || ''}"` : ''}>
+            <td class="mode">${e.mode}${badges}</td>
             <td class="idcol">${idLink(e)}</td>
             <td class="via">${viaLabel(e)}</td>
             <td class="call">${e.link_owner ? linkTalker(e.link_owner, e.detail, e) : (e.callsign ? qrzLink(e.callsign) + (e.talker_source ? ` <span class="lh-grp">${e.talker_source}</span>` : '') : '—')}</td>
@@ -465,10 +552,12 @@ function renderFeed(allEvents) {
             <td class="desc">${grpHtml}${locHtml}${extraHtml}${originHtml}${relayHtml}</td>
         </tr>`;
     }).join('');
+    lhRowsShown = events.slice(0, lhShown);
     el.innerHTML = `<table class="lh-table">
         <thead><tr><th>Type</th><th>ID</th><th>Via</th><th>Callsign</th><th>Time (UTC)</th><th>Details</th></tr></thead>
         <tbody>${rows}</tbody>
     </table>`;
+    lhWireDrill();
 }
 
 renderKeyed(seedKeyed);
@@ -503,6 +592,7 @@ loadRollup();
 document.getElementById('lh-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
 
 async function refresh() {
+    if (lhPanelBusy()) return;   // v16: don't wipe a note being typed
     try {
         // ASSUMPTION: fetch path -- adjust if api/ isn't served at /api/ off this page's own path.
         const res = await fetch('/api/lastheard-feed.php?days=' + lhDays);

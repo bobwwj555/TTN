@@ -382,10 +382,53 @@ function ttn_lh_hub_allstar_events(string $since): ?array {
             'behind_count' => $s['behind_count'],
             'via_label' => $s['via_label'],
             'link_owner' => $link_owner,
+            'hub_id' => $s['id'] ?? null,     // v19: drill-down looks the session up by this
             'lh_source' => 'hub',
         ];
     }
     return $out;
+}
+
+/** v19: a Last Heard row's identity -- notes and corrections hang off this. */
+function ttn_lh_event_key(array $e): string {
+    return ($e['mode'] ?? '') . '|' . ($e['detail'] ?? '') . '|' . ($e['connected_at'] ?? '');
+}
+
+/**
+ * v19: apply active corrections (lh_annotation, kind=correction) to the
+ * feed -- public and signed-in alike, since a correction fixes the record.
+ * Missing table = no-op. Adds event_key to every row and, for viewers
+ * with row_drilldown, note_count.
+ */
+function ttn_lh_apply_annotations(array &$events, bool $with_counts): void {
+    $corr = [];
+    $notes = [];
+    try {
+        foreach (db_rows("SELECT event_key, field, value FROM lh_annotation
+                          WHERE kind = 'correction' AND active = 1 ORDER BY id") as $r) {
+            $corr[$r['event_key']][$r['field']] = $r['value'];
+        }
+        if ($with_counts) {
+            foreach (db_rows("SELECT event_key, COUNT(*) n FROM lh_annotation WHERE kind = 'note' GROUP BY event_key") as $r) {
+                $notes[$r['event_key']] = (int)$r['n'];
+            }
+        }
+    } catch (\Throwable $ex) {
+        // table not created yet -- nothing to apply
+    }
+    foreach ($events as &$e) {
+        $k = ttn_lh_event_key($e);
+        $e['event_key'] = $k;
+        if (isset($corr[$k]['callsign'])) {
+            $e['callsign'] = $corr[$k]['callsign'];
+            $e['link_owner'] = null;
+            $e['corrected'] = true;
+        }
+        if ($with_counts && isset($notes[$k])) {
+            $e['note_count'] = $notes[$k];
+        }
+    }
+    unset($e);
 }
 
 function ttn_is_link_node_callsign(?string $callsign): bool {

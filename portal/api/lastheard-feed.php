@@ -71,7 +71,7 @@ $days = ttn_lh_allowed_days(isset($_GET['days']) ? (int)$_GET['days'] : 3);
 $out = [
     'window_days'     => $days,
     'generated_at'    => date('c'),
-    'events'          => ttn_lh_public_events(ttn_lastheard_events($days)),
+    'events'          => ttn_lh_public_events(ttn_lh_feed_events($days)),
     'currently_keyed' => ttn_lastheard_currently_keyed(),
     'access'          => ttn_lh_allowed_features(),
 ];
