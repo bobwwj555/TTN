@@ -41,8 +41,11 @@ foreach ($keys as $k) {
 $version = substr((string)($body['version'] ?? ''), 0, 120);
 $banner  = substr((string)($body['banner'] ?? ''), 0, 120);
 
-$res = ttn_lh_hub_post('/v1/collect', ['host_node' => $row['host_node'], 'version' => $version,
-                                        'banner' => $banner, 'keys' => $clean]);
+$fwd = ['host_node' => $row['host_node'], 'version' => $version, 'banner' => $banner, 'keys' => $clean];
+if (isset($body['sent_ts']) && is_numeric($body['sent_ts'])) {
+    $fwd['sent_ts'] = (float)$body['sent_ts'];   // node's clock; the hub corrects key times with it
+}
+$res = ttn_lh_hub_post('/v1/collect', $fwd);
 try {
     db_execute("UPDATE lh_collector SET last_seen = NOW(), version = ? WHERE id = ?", [$version ?: null, $row['id']]);
 } catch (\Throwable $e) { }

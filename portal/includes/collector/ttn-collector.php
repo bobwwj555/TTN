@@ -14,7 +14,9 @@
  *   source = "local"   -- the node's own receiver keyed (the owner / local RF)
  *   source = <node>    -- a directly linked node keyed into this node
  *                         (e.g. 27233 N2KEJ, or an AL group node)
- * with start and end times. Talkers past those linked nodes stay node-level.
+ * with start and end times, plus this node's own clock (sent_ts) on every post
+ * so the hub can correct for a node clock that is off. Talkers past those
+ * linked nodes stay node-level.
  *
  * Works on HamVoIP, ASL2 and ASL3: AMI port and login come from the node's
  * own Allmon/Supermon ini (HamVoIP/ASL2 usually 5038, ASL3 5040), or from
@@ -173,7 +175,7 @@ if ($CHECK) {
     $x = xstat($ami, $NODE);
     out('XStat ' . ($x['raw_ok'] ? 'ok' : 'FAILED') . '; local RX keyed: ' . ($x['rx'] ? 'yes' : 'no')
         . '; direct links: ' . ($x['links'] === null ? 'RPT_ALINKS not reported' : (implode(', ', array_keys($x['links'])) ?: 'none')));
-    $ok = push($URL, $TOKEN, ['version' => $ver, 'banner' => $ami->banner, 'keys' => []]);
+    $ok = push($URL, $TOKEN, ['version' => $ver, 'banner' => $ami->banner, 'sent_ts' => microtime(true), 'keys' => []]);
     out('heartbeat to ' . $URL . ': ' . ($ok ? 'accepted' : 'FAILED'));
     exit($ok ? 0 : 1);
 }
@@ -216,7 +218,7 @@ while (true) {
 
     if (($queue && $now - $lastPush >= 5) || $now - $lastBeat >= 60) {
         $batch = array_slice($queue, 0, 500);
-        if (push($URL, $TOKEN, ['version' => $ver, 'banner' => $ami->banner, 'keys' => $batch])) {
+        if (push($URL, $TOKEN, ['version' => $ver, 'banner' => $ami->banner, 'sent_ts' => microtime(true), 'keys' => $batch])) {
             $queue = array_slice($queue, count($batch));
             $lastBeat = $now;
         }
