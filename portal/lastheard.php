@@ -162,6 +162,8 @@ require_once TTN_INCLUDES . '/header.php'; // confirmed via grep on the live ind
 .lh-more{text-align:center;padding:0.8rem}
 .lh-grp{display:inline-block;font-size:0.7rem;padding:0 0.4rem;border:1px solid var(--border2);color:var(--t3);margin-left:0.4rem}
 .lh-grp.ext{border-color:var(--amber);color:var(--amber)}
+.lh-tip{position:relative;color:var(--t3);border-bottom:1px dotted currentColor;cursor:help;outline:none}
+.lh-tip:hover::after,.lh-tip:focus::after{content:attr(data-tip);position:absolute;left:0;top:120%;z-index:5;background:var(--panel);border:1px solid var(--border2);padding:0.35rem 0.55rem;white-space:nowrap;font-size:0.75rem;color:var(--t1, #ddd);font-weight:400}
 .lh-rollup{margin-top:2rem}
 .lh-feed a.call-link,.lh-keyed a.call-link{color:inherit;text-decoration:none;border-bottom:1px dotted currentColor}
 .lh-feed a.call-link:hover,.lh-keyed a.call-link:hover{text-decoration:none;border-bottom-style:solid}
@@ -256,7 +258,7 @@ function viaLabel(e) {
     // -- confirmed 2026-09-20, src_id is a constant gateway ID, not
     // per-talker).
     if (e.mode === 'AllStar') {
-        if (e.via_label) return e.via_label;  // v13: e.g. "WA4ADT link (Danny)"
+        if (e.via_label && !e.link_owner) return e.via_label;  // v13; v17: link rows use the tooltip
         return e.detail ? `Node ${e.detail}` : '—';
     }
     if (e.mode === 'DMR') return 'DMR bridge';
@@ -292,10 +294,10 @@ function renderKeyed(keyed) {
             // it's actually carrying right now. See file header for the
             // confirmed incident (node 1900/"W4BWW-L").
             const label = mode === 'AllStar'
-                ? (r.is_link_node
+                ? (r.link_owner ? linkTalker(r.link_owner, r.asl_number, null) : r.is_link_node
                     ? (r.group_label ? `via link node ${r.asl_number} — remote station unknown` : `via EchoLink link node ${r.asl_number} — remote station unknown`)
                     : (r.callsign ? `${qrzLink(r.callsign)}${r.talker_source ? ` (${r.talker_source} via ${r.asl_number})` : ` (node ${r.asl_number})`}` : `Node ${r.asl_number}`))
-                  + (r.group_label ? `<br><span class="lh-grp ext">${r.group_label}</span>` : '')
+
                 : `${qrzLink(r.callsign)} → ${tgLabel}`;
             return `<div class="box on ${r.stale ? 'stale' : ''}"><h4>${mode}${r.stale ? ' (stale?)' : ''}</h4>${label}<br><span style="color:var(--t3);font-size:0.75rem">since ${r.since}</span></div>`;
         }).join(''));
@@ -327,6 +329,18 @@ function lhFilter(events) {
     if (f === 'all') return events;
     return events.filter(e => e.mode === 'AllStar' && e.group
         && (f === 'ttn' ? e.group === 'ttn' : e.group !== 'ttn'));
+}
+// v17: linked non-TTN node as talker line -- "WA4ADT 40245 (link)". The
+// "(link)" carries a hover/tap tooltip (via label, nodes behind, group);
+// nothing extra on the row itself.
+function escAttr(t) { return String(t).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+function linkTalker(owner, node, e) {
+    const tip = [];
+    if (e && e.via_label) tip.push(e.via_label);
+    if (e && e.behind_count) tip.push(`${e.behind_count} nodes behind link`);
+    if (e && e.group_label && ['direct', 'behind_single', 'probable'].includes(e.group_confidence)) tip.push(e.group_label);
+    const t = tip.length ? ` data-tip="${escAttr(tip.join(' · '))}" tabindex="0"` : '';
+    return `${owner ? qrzLink(owner) + ' ' : ''}${node} <span class="lh-tip"${t}>(link)</span>`;
 }
 function fmtDur(s) {
     if (s === null || s === undefined) return '';
@@ -365,15 +379,17 @@ function renderFeed(allEvents) {
         // traffic (e.g. N2KEJ 6m / AL group through 40245) is visibly not
         // counted as TTN use. 'ambiguous' = more than one group sat behind
         // the link; the hub can't see past the adjacent node to say which.
-        const grpHtml = e.group
-            ? `<div class="sub"><span class="lh-grp ${e.group !== 'ttn' ? 'ext' : ''}" title="${e.group_confidence || ''}">${e.group_label}${e.group_confidence === 'ambiguous' ? ' ?' : ''}</span>${e.behind_count ? ` <span>${e.behind_count} nodes behind link</span>` : ''}</div>`
+        // v17: linked non-TTN rows carry their group / behind-count in the
+        // "(link)" tooltip instead of on the row.
+        const grpHtml = (e.group && !e.link_owner)
+            ? `<div class="sub"><span class="lh-grp ${e.group !== 'ttn' ? 'ext' : ''}">${e.group_label}</span></div>`
             : '';
         // v15: one transmission = one entry. relayed_to = the bridge passed
         // this AllStar keyup on; carried_to = a digital-side talker reached
         // AllStar (and the other digital mode); relay_unmatched = a bridge
         // relay whose AllStar origin isn't on this page.
-        const originHtml = (e.relayed_to && e.relayed_to.length ? `<div class="sub">Relayed to ${e.relayed_to.join(', ')}</div>` : '')
-            + (e.carried_to && e.carried_to.length ? `<div class="sub">Carried to ${e.carried_to.join(', ')}</div>` : '')
+        const originHtml = (e.relayed_to && e.relayed_to.length ? `<span class="lh-grp">Relayed to ${e.relayed_to.join(', ')}</span>` : '')
+            + (e.carried_to && e.carried_to.length ? `<span class="lh-grp">Carried to ${e.carried_to.join(', ')}</span>` : '')
             + (e.relay_unmatched ? '<div class="sub">Bridge relay — origin not shown</div>' : '');
         const relayHtml = e.relayed_from
             ? `<div class="sub">Relayed from <a class="call-link" href="http://stats.allstarlink.org/nodeinfo.cgi?node=${encodeURIComponent(e.relayed_from)}" target="_blank" rel="noopener">AllStar node ${e.relayed_from}</a></div>`
@@ -385,7 +401,7 @@ function renderFeed(allEvents) {
             <td class="mode">${e.mode}</td>
             <td class="idcol">${idLink(e)}</td>
             <td class="via">${viaLabel(e)}</td>
-            <td class="call">${e.callsign ? qrzLink(e.callsign) + (e.talker_source ? ` <span class="lh-grp">${e.talker_source}</span>` : '') : (e.group && e.group !== 'ttn' ? '<span class="idle">via link — station unknown</span>' : '—')}</td>
+            <td class="call">${e.link_owner ? linkTalker(e.link_owner, e.detail, e) : (e.callsign ? qrzLink(e.callsign) + (e.talker_source ? ` <span class="lh-grp">${e.talker_source}</span>` : '') : '—')}</td>
             <td class="ts">${e.connected_at}${e.duration_s != null ? ` <span style="color:var(--t3)">· ${fmtDur(e.duration_s)}</span>` : ''}</td>
             <td class="desc">${grpHtml}${locHtml}${extraHtml}${originHtml}${relayHtml}</td>
         </tr>`;

@@ -99,6 +99,9 @@
  * blocked on exactly this unresolved question).
  */
 /**
+ * v17 (2026-12-13 23:05): linked non-TTN node rows read "WA4ADT 40245
+ * (link)" (link_owner); behind-count / group note move to a tooltip.
+ *
  * v16 (2026-12-13 22:45): hub + ptt_log hybrid for AllStar history --
  * ptt_log before the hub's first keyup, hub after. See ttn_lh_hub_first_start().
  *
@@ -357,6 +360,10 @@ function ttn_lh_hub_allstar_events(string $since): ?array {
         // client's name. Beats the link owner's callsign every time.
         $owner = ($a && $s['credit_owner']) ? $a['callsign'] : null;
         $talker = $s['talker_call'] ?? null;
+        // v17: a linked non-TTN node (40245) shows as its own call + number,
+        // "WA4ADT 40245 (link)" -- link_owner, rendered by lastheard.php.
+        $link_owner = (!$s['credit_owner'] && ($s['group'] ?? 'ttn') !== 'ttn' && !$talker)
+            ? ($a['callsign'] ?? null) : null;
         $vi = $s['via_info'] ?? null;   // hub astdb: ECR-style Description
         $out[] = [
             'mode' => 'AllStar',
@@ -374,6 +381,7 @@ function ttn_lh_hub_allstar_events(string $since): ?array {
             'group_confidence' => $s['group_confidence'],
             'behind_count' => $s['behind_count'],
             'via_label' => $s['via_label'],
+            'link_owner' => $link_owner,
             'lh_source' => 'hub',
         ];
     }
@@ -655,6 +663,26 @@ function ttn_lastheard_events(int $days): array {
     }
     unset($e);
 
+    // v17: ptt_log rows from before the hub's first keyup get the same
+    // "CALL NODE (link)" treatment for nodes the hub tags as non-TTN links.
+    $link_meta = [];
+    foreach ($events as $e) {
+        if (($e['lh_source'] ?? '') === 'hub' && !empty($e['link_owner'])) {
+            $link_meta[$e['detail']] = $e;
+        }
+    }
+    foreach ($events as &$e) {
+        if ($e['mode'] === 'AllStar' && ($e['lh_source'] ?? '') !== 'hub' && isset($link_meta[$e['detail']])) {
+            $m = $link_meta[$e['detail']];
+            $e['link_owner'] = $e['callsign'] ?: $m['link_owner'];
+            $e['callsign'] = null;
+            foreach (['via_label', 'group', 'group_label', 'group_confidence'] as $k) {
+                $e[$k] = $m[$k];
+            }
+        }
+    }
+    unset($e);
+
     // v15: one transmission = one entry (folds bridge relays / carries).
     $events = ttn_lh_merge_transmissions($events);
 
@@ -757,13 +785,15 @@ function ttn_lastheard_currently_keyed(): array {
             $a = $asl[$k['via_node']] ?? null;
             $is_link = !$k['credit_owner'] || ttn_is_link_node_callsign($a['callsign'] ?? null);
             $talker = $k['talker_call'] ?? null;   // v14: EchoLink caller / IAX name
+            // v17: linked non-TTN node -> "WA4ADT 40245 (link)", no caveat text
+            $ext_link = !$talker && !$k['credit_owner'] && ($k['group'] ?? 'ttn') !== 'ttn';
             $keyed['AllStar'][] = [
                 'asl_number'   => $k['via_node'],
                 'callsign'     => $talker ?: ($is_link ? null : ($a['callsign'] ?? null)),
                 'talker_source'=> $talker ? ($k['talker_source'] ?? null) : null,
                 'since'        => $k['start'],
-                'is_link_node' => $is_link && !$talker,
-                'group_label'  => $k['group'] === 'ttn' ? null : $k['group_label'],
+                'is_link_node' => $is_link && !$talker && !$ext_link,
+                'link_owner'   => $ext_link ? ($a['callsign'] ?? null) : null,
             ];
         }
     }
