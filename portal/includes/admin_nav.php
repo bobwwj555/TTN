@@ -22,6 +22,7 @@ function _nav_link(string $href, string $label, string $page, string $cur): stri
         <?= _nav_link("$_site_url/admin/buildlog.php",  'Build Log', 'buildlog',  $adm_page) ?>
         <?= _nav_link("$_site_url/admin/network.php",      'Network',      'network',      $adm_page) ?>
         <?= _nav_link("$_site_url/admin/node-builder.php", 'Node Builder', 'node-builder', $adm_page) ?>
+        <?= _nav_link("$_site_url/admin/collectors.php",   'My Collectors', 'collectors',  $adm_page) ?>
 
         <div class="adm-nav-section">Content</div>
         <?= _nav_link("$_site_url/admin/pages.php",    'Pages',    'pages',    $adm_page) ?>
