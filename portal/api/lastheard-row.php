@@ -93,7 +93,7 @@ if ($mode === 'AllStar' && $hub_id) {
             $out['hub'] = array_intersect_key($s, array_flip([
                 'via_node', 'via_label', 'via_info', 'start', 'end', 'duration_s', 'end_reason',
                 'behind', 'behind_info', 'behind_method', 'group', 'group_label', 'group_confidence',
-                'talker', 'talker_call', 'talker_source', 'tree', 'ttn_linked']));
+                'talker', 'talker_call', 'talker_source', 'tree', 'ttn_linked', 'tree_info']));
             break;
         }
     }

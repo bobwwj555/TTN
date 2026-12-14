@@ -448,12 +448,17 @@ async function lhLoadPanel(key, hub) {
     const kv = (k, v) => v == null || v === '' || (Array.isArray(v) && !v.length) ? '' : `<div class="kv">${k}: <b>${lhEsc(Array.isArray(v) ? v.join(', ') : v)}</b></div>`;
     const h = d.hub || {};
     const behind = (h.behind || []).map(n => n + (h.behind_info && h.behind_info[n] ? ` ${h.behind_info[n].call}` : ''));
+    // every node in the hub tree except the one that keyed and the nodes
+    // behind it = where this transmission went out to
+    const own = new Set([String(e.detail), ...(h.behind || []).map(String)]);
+    const heard = (h.tree || []).filter(n => !own.has(String(n)))
+        .map(n => n + (h.tree_info && h.tree_info[n] ? ` ${h.tree_info[n]}` : ''));
     const anns = (d.annotations || []).map(a => `<div class="lh-ann${a.kind === 'correction' && a.active != 1 ? ' off' : ''}">
         ${a.kind === 'correction' ? `<b>Correction</b> callsign → ${lhEsc(a.value)}${a.body ? ' — ' + lhEsc(a.body) : ''}` : lhEsc(a.body)}
         <div class="kv">${lhEsc(a.author_call)} · ${lhEsc(a.created_at)}${a.kind === 'correction' && a.active == 1 && d.can && d.can.corrections ? ` · <button data-withdraw="${a.id}">withdraw</button>` : ''}</div></div>`).join('');
     const html = `<tr class="lh-detail"><td colspan="6"><div class="lh-dd">
         <div><h5>Transmission</h5>${kv('Mode', e.mode)}${kv(e.mode === 'AllStar' ? 'Node' : 'Talkgroup', e.detail)}${kv('Start (UTC)', e.connected_at)}${kv('End (UTC)', e.disconnected_at || h.end)}${kv('Duration', e.duration_s != null ? fmtDur(e.duration_s) : null)}${kv('End reason', h.end_reason)}${kv('Source radio ID', e.src_id)}${kv('Talker', h.talker_call || h.talker)}${kv('Talker source', e.talker_source || h.talker_source)}${kv('Relayed to', e.relayed_to)}${kv('Carried to', e.carried_to)}</div>
-        <div><h5>Node path</h5>${kv('Via', e.via_label || h.via_label)}${kv('Group', (e.group_label || h.group_label) ? `${e.group_label || h.group_label} (${e.group_confidence || h.group_confidence || '?'})` : null)}${d.hub ? kv('Nodes behind link', behind.length ? `${behind.length}: ${behind.join(', ')}` : 'none') : ''}${kv('TTN nodes linked then', h.ttn_linked)}${kv('Nodes in hub tree', h.tree ? h.tree.length : null)}${d.error ? `<div class="kv">${lhEsc(d.error)}</div>` : ''}</div>
+        <div><h5>Node path</h5>${kv('Via', e.via_label || h.via_label)}${kv('Group', (e.group_label || h.group_label) ? `${e.group_label || h.group_label} (${e.group_confidence || h.group_confidence || '?'})` : null)}${d.hub ? kv(`Nodes behind ${e.detail || 'link'}`, behind.length ? `${behind.length}: ${behind.join(', ')}` : 'none') : ''}${heard.length ? kv(`Heard by (${heard.length})`, heard) : ''}${kv('TTN nodes linked then', h.ttn_linked)}${kv('Nodes in hub tree', h.tree ? h.tree.length : null)}${d.error ? `<div class="kv">${lhEsc(d.error)}</div>` : ''}</div>
         <div><h5>Notes & corrections</h5>${anns || '<div class="kv">None yet.</div>'}${d.annotations_error ? `<div class="kv">${lhEsc(d.annotations_error)}</div>` : ''}
           ${d.can && d.can.notes ? `<textarea rows="2" class="lh-note" placeholder="Add a note"></textarea><button class="lh-note-save">Save note</button>` : ''}
           ${d.can && d.can.corrections ? `<input class="lh-corr" placeholder="Correct callsign to…"><input class="lh-corr-why" placeholder="Why (optional)"><button class="lh-corr-save">Save correction</button>` : ''}
