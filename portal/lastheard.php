@@ -337,7 +337,7 @@ function renderFeed(allEvents) {
     lhLast = allEvents;
     const el = document.getElementById('lh-feed');
     const events = lhFilter(allEvents);
-    document.getElementById('lh-count').textContent = `${events.length} rows`;
+    document.getElementById('lh-count').textContent = `${events.length} transmissions`;
     const more = document.getElementById('lh-more');
     more.innerHTML = events.length > lhShown
         ? `<button onclick="lhShown += 100; renderFeed(lhLast)">Show more (${events.length - lhShown} left)</button>` : '';
@@ -368,9 +368,13 @@ function renderFeed(allEvents) {
         const grpHtml = e.group
             ? `<div class="sub"><span class="lh-grp ${e.group !== 'ttn' ? 'ext' : ''}" title="${e.group_confidence || ''}">${e.group_label}${e.group_confidence === 'ambiguous' ? ' ?' : ''}</span>${e.behind_count ? ` <span>${e.behind_count} nodes behind link</span>` : ''}</div>`
             : '';
-        // v14: a DMR/P25 row whose talker originated on the digital side
-        // (matched to the bridge-leg AllStar keyup) says so.
-        const originHtml = e.originated_here ? '<div class="sub">Originated on this mode — carried to AllStar</div>' : '';
+        // v15: one transmission = one entry. relayed_to = the bridge passed
+        // this AllStar keyup on; carried_to = a digital-side talker reached
+        // AllStar (and the other digital mode); relay_unmatched = a bridge
+        // relay whose AllStar origin isn't on this page.
+        const originHtml = (e.relayed_to && e.relayed_to.length ? `<div class="sub">Relayed to ${e.relayed_to.join(', ')}</div>` : '')
+            + (e.carried_to && e.carried_to.length ? `<div class="sub">Carried to ${e.carried_to.join(', ')}</div>` : '')
+            + (e.relay_unmatched ? '<div class="sub">Bridge relay — origin not shown</div>' : '');
         const relayHtml = e.relayed_from
             ? `<div class="sub">Relayed from <a class="call-link" href="http://stats.allstarlink.org/nodeinfo.cgi?node=${encodeURIComponent(e.relayed_from)}" target="_blank" rel="noopener">AllStar node ${e.relayed_from}</a></div>`
             : (e.relayed_via_link_node

@@ -99,10 +99,15 @@
  * blocked on exactly this unresolved question).
  */
 /**
+ * v15 (2026-12-13 22:25): one transmission = one entry -- bridge
+ * relays fold into their AllStar keyup, digital-side talkers stay as
+ * their own entry with the AllStar carry folded in. See
+ * ttn_lh_merge_transmissions(). Replaces v14's ttn_lh_bridge_talkers().
+ *
  * v14 (2026-12-13, later): ECR/ASL findings folded in -- IAX clients
  * by name, EchoLink caller as talker (hub watches node 1900's own link
  * list), DMR/P25 talker from the bridge-log tables onto the AllStar row,
- * astdb description. See ttn_lh_bridge_talkers().
+ * astdb description. See ttn_lh_merge_transmissions() (v15).
  *
  * v13 (2026-12-13): hub-side Last Heard source.
  *
@@ -144,52 +149,136 @@ function ttn_lh_hub_get(string $path, array $query = []): ?array {
 }
 
 /**
- * v14: DMR/P25-originated keyups. When a digital user talks, AllStar only
- * sees the DVSwitch bridge leg (1800/1801) key -- the talker's call is in
- * the MMDVM_Bridge log ("received network voice header from <call>"),
- * which the CT711 loggers write to dmr_conn_log / p25_conn_log. Match a
- * hub session on a bridge leg to a digital row starting within
- * TTN_LH_BRIDGE_WINDOW s of it whose src_id is NOT the gateway's own ID
- * (3147984 = ASL->DMR traffic, confirmed 2026-09-20), and put that call
- * on the AllStar row. The digital row is marked as the origin, so the
- * v10 relay tag ("Relayed from AllStar node 1800") doesn't point back at
- * its own echo.
+ * v15 (2026-12-13 22:25): ONE TRANSMISSION = ONE LAST HEARD ENTRY.
  *
- * Leg map is an ASSUMPTION (1800 = DMR per idLink(), 1801 = P25 guessed):
- * override with define('TTN_LH_BRIDGE_LEGS', ['1800'=>'DMR','1801'=>'P25'])
- * in /etc/ttn_config.php once confirmed. Also confirm the CT711 DMR logger
- * actually parses the voice-header line -- if every dmr_conn_log row still
- * carries 3147984, it only ever sees ASL->DMR and this finds nothing.
+ * Problem: one AllStar keyup showed as 3 rows -- the AllStar row plus a
+ * DMR relay (TG 65392 / W4BWW) and a P25 relay (276 / W4BWW) as the
+ * DVSwitch bridge passed it on. Counts tripled; the real talker got buried.
+ *
+ * Where the DMR/P25 rows come from: ttn_topology.dmr_conn_log /
+ * p25_conn_log on CT713, written by the DVSwitch logger on CT711
+ * (MMDVM_Bridge / P25 logs). NOT ttn-ptt-listener (that only writes
+ * AllStar key/unkey to ptt_log). This merge runs on what this file
+ * reads, so the page and its row count match the hub logger, which
+ * already counts one session per keyup.
+ *
+ * Rules:
+ *  A. Bridge-identity digital row (src_id or callsign in
+ *     TTN_LH_BRIDGE_IDS: the gateway's own W4BWW / DMR ID 3147984 -- not
+ *     the talkgroup, since TG 65392 / P25 276 carry real users too) that starts 0..TTN_LH_RELAY_WINDOW s after an AllStar
+ *     keyup = that keyup passing through the bridge. Folded into the
+ *     AllStar entry as relayed_to: [DMR, P25]; no row of its own.
+ *  B. Digital row that is NOT bridge identity = a digital-side talker.
+ *     Kept as its own entry (callsign from the bridge log). The AllStar
+ *     keyup on its bridge leg (1800 DMR / 1801 P25, +-TTN_LH_BRIDGE_WINDOW
+ *     s) and any bridge-identity relay of it to the other digital mode
+ *     are folded in as carried_to: [AllStar, P25].
+ *  C. Bridge-identity row with no AllStar keyup in the window: kept as
+ *     its own entry, marked relay_unmatched (origin not seen -- e.g. a
+ *     link node filtered off the public feed).
+ *
+ * RELAY WINDOW: asked for "a couple of seconds". Measured on 2026-09-26
+ * (v10 note below): an isolated keyup's relay row lands ~62-63 s after
+ * the AllStar key, near 0 s in bursts. A 2 s window would leave most
+ * relays unfolded, so the default is 90 s. Set
+ * define('TTN_LH_RELAY_WINDOW', 2) in /etc/ttn_config.php if the CT711
+ * timing is tighter now. Folding picks the MOST RECENT AllStar keyup
+ * before the relay row, same as v10.
+ *
+ * Bridge IDs and leg map are defaults to confirm, overridable:
+ *   define('TTN_LH_BRIDGE_IDS', ['W4BWW', '3147984']);
+ *   define('TTN_LH_BRIDGE_LEGS', ['1800' => 'DMR', '1801' => 'P25']);
+ * Caveat: Bobby keying his own DMR/P25 radio as W4BWW within the window
+ * of an AllStar keyup would be folded as a relay.
  */
-function ttn_lh_bridge_talkers(array &$events): void {
+function ttn_lh_is_bridge_row(array $d, array $ids): bool {
+    // Talker identity only (src_id / callsign). NOT the talkgroup: TG 65392
+    // and P25 276 are where everyone on the digital side talks, so a real
+    // DMR user on TG 65392 must not be mistaken for the bridge.
+    foreach (['src_id', 'callsign'] as $k) {
+        if (isset($d[$k]) && $d[$k] !== '' && in_array(strtoupper((string)$d[$k]), $ids, true)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function ttn_lh_merge_transmissions(array $events): array {
+    $ids  = array_map('strtoupper', array_map('strval',
+            defined('TTN_LH_BRIDGE_IDS') ? TTN_LH_BRIDGE_IDS : ['W4BWW', '3147984']));
     $legs = defined('TTN_LH_BRIDGE_LEGS') ? TTN_LH_BRIDGE_LEGS : ['1800' => 'DMR', '1801' => 'P25'];
-    $gw = defined('TTN_DMR_GATEWAY_ID') ? (string)TTN_DMR_GATEWAY_ID : '3147984';
-    $win = defined('TTN_LH_BRIDGE_WINDOW') ? TTN_LH_BRIDGE_WINDOW : 5;
-    foreach ($events as $i => &$a) {
-        if ($a['mode'] !== 'AllStar' || ($a['lh_source'] ?? '') !== 'hub' || !isset($legs[$a['detail']])) {
+    $rwin = defined('TTN_LH_RELAY_WINDOW') ? (int)TTN_LH_RELAY_WINDOW : 90;
+    $bwin = defined('TTN_LH_BRIDGE_WINDOW') ? (int)TTN_LH_BRIDGE_WINDOW : 5;
+
+    $t = [];
+    foreach ($events as $i => $e) {
+        $t[$i] = strtotime($e['connected_at']);
+    }
+    $gone = [];
+    $is_digital = fn($e) => $e['mode'] === 'DMR' || $e['mode'] === 'P25';
+
+    // B: digital-side talkers first, so their own relays attach to them.
+    foreach ($events as $i => &$d) {
+        if (!$is_digital($d) || ttn_lh_is_bridge_row($d, $ids)) {
             continue;
         }
-        $mode = $legs[$a['detail']];
-        $at = strtotime($a['connected_at']);
-        $best = null;
-        foreach ($events as $j => $d) {
-            if ($d['mode'] !== $mode || !$d['callsign'] || (string)($d['src_id'] ?? '') === $gw) {
+        $d['relayed_from'] = null;            // a talker is not a relay
+        $d['relayed_via_link_node'] = null;
+        $d['carried_to'] = [];
+        foreach ($events as $j => $o) {
+            if ($j === $i || isset($gone[$j])) {
                 continue;
             }
-            $dt = abs(strtotime($d['connected_at']) - $at);
-            if ($dt <= $win && ($best === null || $dt < $best[1])) {
-                $best = [$j, $dt];
+            $dt = $t[$j] - $t[$i];
+            // the AllStar keyup on this mode's bridge leg
+            if ($o['mode'] === 'AllStar' && ($legs[$o['detail']] ?? null) === $d['mode'] && abs($dt) <= $bwin) {
+                $gone[$j] = true;
+                $d['carried_to'][] = 'AllStar';
+                if (empty($d['duration_s']) && isset($o['duration_s'])) {
+                    $d['duration_s'] = $o['duration_s'];
+                }
+            // its relay into the other digital mode (bridge identity)
+            } elseif ($is_digital($o) && $o['mode'] !== $d['mode'] && $dt >= 0 && $dt <= $rwin
+                      && ttn_lh_is_bridge_row($o, $ids)) {
+                $gone[$j] = true;
+                $d['carried_to'][] = $o['mode'];
+            }
+        }
+        $d['carried_to'] = array_values(array_unique($d['carried_to']));
+    }
+    unset($d);
+
+    // A / C: bridge-identity digital rows.
+    foreach ($events as $j => $d) {
+        if (isset($gone[$j]) || !$is_digital($d) || !ttn_lh_is_bridge_row($d, $ids)) {
+            continue;
+        }
+        $best = null;
+        foreach ($events as $i => $a) {
+            if ($a['mode'] !== 'AllStar' || isset($gone[$i]) || isset($legs[$a['detail']])) {
+                continue;
+            }
+            $dt = $t[$j] - $t[$i];
+            if ($dt >= 0 && $dt <= $rwin && ($best === null || $t[$i] > $t[$best])) {
+                $best = $i;
             }
         }
         if ($best !== null) {
-            $a['callsign'] = $events[$best[0]]['callsign'];
-            $a['talker_source'] = $mode;
-            $events[$best[0]]['relayed_from'] = null;
-            $events[$best[0]]['relayed_via_link_node'] = null;
-            $events[$best[0]]['originated_here'] = true;
+            $events[$best]['relayed_to'][] = $d['mode'];
+            $events[$best]['relayed_to'] = array_values(array_unique($events[$best]['relayed_to']));
+            $gone[$j] = true;
+        } else {
+            $events[$j]['relay_unmatched'] = true;
         }
     }
-    unset($a);
+
+    $out = [];
+    foreach ($events as $i => $e) {
+        if (!isset($gone[$i])) {
+            $out[] = $e;
+        }
+    }
+    return $out;
 }
 
 /**
@@ -532,7 +621,8 @@ function ttn_lastheard_events(int $days): array {
     }
     unset($e);
 
-    ttn_lh_bridge_talkers($events);
+    // v15: one transmission = one entry (folds bridge relays / carries).
+    $events = ttn_lh_merge_transmissions($events);
 
     ttn_lastheard_enrich_events($events);
 
@@ -752,12 +842,20 @@ function ttn_lastheard_currently_keyed(): array {
     foreach (['DMR' => 'ttn_topology.dmr_conn_log', 'P25' => 'ttn_topology.p25_conn_log'] as $mode => $table) {
         try {
             $open = db_rows("
-                SELECT callsign, talkgroup, connected_at FROM {$table}
+                SELECT src_id, callsign, talkgroup, connected_at FROM {$table}
                 WHERE system_id = ? AND disconnected_at IS NULL
                 ORDER BY connected_at DESC
             ", [TTN_HUB_SYSTEM_ID]);
+            $bridge_ids = array_map('strtoupper', array_map('strval',
+                defined('TTN_LH_BRIDGE_IDS') ? TTN_LH_BRIDGE_IDS : ['W4BWW', '3147984']));
             foreach ($open as $o) {
                 if ((time() - strtotime($o['connected_at'])) > 300) {
+                    continue;
+                }
+                // v15: the bridge passing an AllStar keyup on is not a
+                // separate live talker -- the AllStar box already shows it.
+                if (ttn_lh_is_bridge_row(['src_id' => $o['src_id'] ?? null, 'callsign' => $o['callsign'],
+                                          'detail' => $o['talkgroup']], $bridge_ids)) {
                     continue;
                 }
                 $keyed[$mode][] = [
