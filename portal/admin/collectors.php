@@ -63,6 +63,49 @@ require_once TTN_INCLUDES . '/admin_nav.php';
 <?php if ($msg): ?><div class="msg-ok"><?= hc($msg) ?></div><?php endif; ?>
 <?php if ($err): ?><div class="msg-err"><?= hc($err) ?></div><?php endif; ?>
 
+<details class="panel" style="margin-bottom:1.5rem" <?= ($nodes && !$status) ? 'open' : '' ?>>
+  <summary class="panel-hd" style="cursor:pointer">How to set up a collector (read this first)</summary>
+  <div class="panel-body" style="line-height:1.55">
+    <p><b>What it does.</b> A collector is a small program on your AllStar node. Once a second it reads the node's
+      own status, the same thing Allmon or Supermon shows. It sends TTN two things: when your own receiver keyed,
+      and which directly linked node keyed into yours. Last Heard can then show who keyed behind your link
+      (for example "N2KEJ 27233 via 40245") instead of only your node number.</p>
+    <p><b>What it does not do.</b> It changes nothing in your AllStar or Asterisk setup. It doesn't key, link or
+      unlink anything, and it doesn't open any port on your node. It only sends data out to TTN. You can remove it
+      with one line at any time.</p>
+    <p><b>You need:</b> a root shell on the node (SSH, or the console's shell option); the node able to reach the
+      internet; HamVoIP, ASL2 or ASL3 (it detects which one by itself).</p>
+    <p><b>Steps</b></p>
+    <ol>
+      <li>Find your node in the table below and press <b>Get install command</b>.</li>
+      <li>Press <b>Copy</b>. The line works once, within 30 minutes.</li>
+      <li>Log into your node as root. On HamVoIP, pick the shell option from the menu first.</li>
+      <li>Paste the line and press Enter.</li>
+      <li>It should end with <code>installed and running on node &lt;your node&gt;.</code> Reload this page:
+        your node shows <b>running</b>, with your node's software version.</li>
+    </ol>
+    <p><b>If something goes wrong</b> (the install tells you which one):</p>
+    <ul>
+      <li><i>already used or more than 30 minutes old</i>: press the button again for a new line.</li>
+      <li><i>php not found</i> or <i>systemd not found</i>: this node can't run it as-is. Tell a TTN admin.</li>
+      <li><i>no AMI login found</i>: the collector reads your node with the same login Allmon or Supermon uses,
+        and couldn't find it. Open <code>/etc/ttn-collector.ini</code> on the node and fill in the
+        <code>[ami]</code> lines (remove the <code>;</code> in front). HamVoIP and ASL2 usually use port 5038;
+        ASL3 uses 5040. Then get a new line from this page and run it again. Your [ami] lines are kept.</li>
+      <li><i>push HTTP</i> or <i>heartbeat FAILED</i>: the node can't reach TTN. Check its internet connection
+        and its date and time, then run a new line.</li>
+      <li>It says running here, but Last Heard doesn't show talkers yet: it fills in from your next keyups.
+        Older rows stay as they were.</li>
+    </ul>
+    <p><b>Moving to new hardware or reinstalling the node's software:</b> press <b>Reinstall</b> and run the new
+      line on the new install. The old one stops working right away.</p>
+    <p><b>Removing it:</b> press <b>Remove</b> here, then run the uninstall line at the bottom of this page on
+      the node.</p>
+    <p><b>Your node isn't listed?</b> A node shows here when the trustee callsign on its TTN system matches your
+      login, or when a TTN admin gives you access to its site. Ask a TTN admin to fix either one.</p>
+  </div>
+</details>
+
 <?php if ($install_line): ?>
 <div class="panel" style="margin-bottom:1.5rem">
   <div class="panel-hd">Install on node <?= hc($node) ?>: paste this into the node's shell as root</div>
