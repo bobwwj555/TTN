@@ -99,6 +99,11 @@
  * blocked on exactly this unresolved question).
  */
 /**
+ * v14 (2026-12-13, later): ECR/ASL findings folded in -- IAX clients
+ * by name, EchoLink caller as talker (hub watches node 1900's own link
+ * list), DMR/P25 talker from the bridge-log tables onto the AllStar row,
+ * astdb description. See ttn_lh_bridge_talkers().
+ *
  * v13 (2026-12-13): hub-side Last Heard source.
  *
  * The hub (VM700, node 65392) now runs its own logger (ttn-lh-logger:
@@ -136,6 +141,55 @@ function ttn_lh_hub_get(string $path, array $query = []): ?array {
         error_log('[lastheard] hub API unreachable: ' . $url);
     }
     return $memo[$url] = $data;
+}
+
+/**
+ * v14: DMR/P25-originated keyups. When a digital user talks, AllStar only
+ * sees the DVSwitch bridge leg (1800/1801) key -- the talker's call is in
+ * the MMDVM_Bridge log ("received network voice header from <call>"),
+ * which the CT711 loggers write to dmr_conn_log / p25_conn_log. Match a
+ * hub session on a bridge leg to a digital row starting within
+ * TTN_LH_BRIDGE_WINDOW s of it whose src_id is NOT the gateway's own ID
+ * (3147984 = ASL->DMR traffic, confirmed 2026-09-20), and put that call
+ * on the AllStar row. The digital row is marked as the origin, so the
+ * v10 relay tag ("Relayed from AllStar node 1800") doesn't point back at
+ * its own echo.
+ *
+ * Leg map is an ASSUMPTION (1800 = DMR per idLink(), 1801 = P25 guessed):
+ * override with define('TTN_LH_BRIDGE_LEGS', ['1800'=>'DMR','1801'=>'P25'])
+ * in /etc/ttn_config.php once confirmed. Also confirm the CT711 DMR logger
+ * actually parses the voice-header line -- if every dmr_conn_log row still
+ * carries 3147984, it only ever sees ASL->DMR and this finds nothing.
+ */
+function ttn_lh_bridge_talkers(array &$events): void {
+    $legs = defined('TTN_LH_BRIDGE_LEGS') ? TTN_LH_BRIDGE_LEGS : ['1800' => 'DMR', '1801' => 'P25'];
+    $gw = defined('TTN_DMR_GATEWAY_ID') ? (string)TTN_DMR_GATEWAY_ID : '3147984';
+    $win = defined('TTN_LH_BRIDGE_WINDOW') ? TTN_LH_BRIDGE_WINDOW : 5;
+    foreach ($events as $i => &$a) {
+        if ($a['mode'] !== 'AllStar' || ($a['lh_source'] ?? '') !== 'hub' || !isset($legs[$a['detail']])) {
+            continue;
+        }
+        $mode = $legs[$a['detail']];
+        $at = strtotime($a['connected_at']);
+        $best = null;
+        foreach ($events as $j => $d) {
+            if ($d['mode'] !== $mode || !$d['callsign'] || (string)($d['src_id'] ?? '') === $gw) {
+                continue;
+            }
+            $dt = abs(strtotime($d['connected_at']) - $at);
+            if ($dt <= $win && ($best === null || $dt < $best[1])) {
+                $best = [$j, $dt];
+            }
+        }
+        if ($best !== null) {
+            $a['callsign'] = $events[$best[0]]['callsign'];
+            $a['talker_source'] = $mode;
+            $events[$best[0]]['relayed_from'] = null;
+            $events[$best[0]]['relayed_via_link_node'] = null;
+            $events[$best[0]]['originated_here'] = true;
+        }
+    }
+    unset($a);
 }
 
 /**
@@ -179,14 +233,27 @@ function ttn_lh_hub_allstar_events(string $since): ?array {
     $out = [];
     foreach ($hub['sessions'] as $s) {
         $a = $asl[$s['via_node']] ?? null;
-        if (!$a || $a['visibility'] !== 'public' || (int)$a['is_active'] !== 1) {
+        // v14: an IAX client (DVSwitch Mobile etc.) is listed by the name
+        // the user typed, never a node number, and has no sys_asl row. It's
+        // a person connecting to the public hub -- normal last-heard data --
+        // so it passes; numbered nodes keep the v7 public+active rule.
+        $is_iax = ($s['talker_source'] ?? null) === 'iax';
+        if (!$is_iax && (!$a || $a['visibility'] !== 'public' || (int)$a['is_active'] !== 1)) {
             continue;
         }
+        // v14: who actually keyed, when the hub can know it -- an EchoLink
+        // caller recovered from node 1900's own link list, or an IAX
+        // client's name. Beats the link owner's callsign every time.
+        $owner = ($a && $s['credit_owner']) ? $a['callsign'] : null;
+        $talker = $s['talker_call'] ?? null;
+        $vi = $s['via_info'] ?? null;   // hub astdb: ECR-style Description
         $out[] = [
             'mode' => 'AllStar',
-            'callsign' => $s['credit_owner'] ? $a['callsign'] : null,
+            'callsign' => $talker ?: $owner,
+            'talker_source' => $talker ? ($s['talker_source'] ?? null) : null,
+            'talker_node' => $s['talker'] ?? null,
             'detail' => $s['via_node'],
-            'location' => $a['location_note'] ?: null,
+            'location' => ($a['location_note'] ?? null) ?: ($vi ? trim(($vi['desc'] ?? '') . ' ' . ($vi['loc'] ?? '')) ?: null : null),
             'connected_at' => $s['start'],
             'disconnected_at' => $s['end'],
             'src_id' => null,
@@ -465,6 +532,8 @@ function ttn_lastheard_events(int $days): array {
     }
     unset($e);
 
+    ttn_lh_bridge_talkers($events);
+
     ttn_lastheard_enrich_events($events);
 
     usort($events, fn($a, $b) => strcmp($b['connected_at'], $a['connected_at']));
@@ -563,11 +632,13 @@ function ttn_lastheard_currently_keyed(): array {
         foreach ($hub['keyed'] as $k) {
             $a = $asl[$k['via_node']] ?? null;
             $is_link = !$k['credit_owner'] || ttn_is_link_node_callsign($a['callsign'] ?? null);
+            $talker = $k['talker_call'] ?? null;   // v14: EchoLink caller / IAX name
             $keyed['AllStar'][] = [
                 'asl_number'   => $k['via_node'],
-                'callsign'     => $is_link ? null : ($a['callsign'] ?? null),
+                'callsign'     => $talker ?: ($is_link ? null : ($a['callsign'] ?? null)),
+                'talker_source'=> $talker ? ($k['talker_source'] ?? null) : null,
                 'since'        => $k['start'],
-                'is_link_node' => $is_link,
+                'is_link_node' => $is_link && !$talker,
                 'group_label'  => $k['group'] === 'ttn' ? null : $k['group_label'],
             ];
         }
