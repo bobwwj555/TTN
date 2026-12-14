@@ -34,6 +34,9 @@
  * last_keyed_at/recorded_at, not the is_keyed/status/updated_at
  * guessed earlier.
  *
+ * v7 (2026-12-13): optional `rollup` key (logged-in only) from the hub
+ * Last Heard logger -- see lastheard-query.php v13.
+ *
  * v6: same enrich-*.php wiring as lastheard.php -- see that file's
  * header for the full explanation. Kept identical here (same
  * best-effort, file-exists-gated requires) so the feed and the page's
@@ -70,9 +73,16 @@ if ($days > 3 && !$is_logged_in) {
     $days = 3;
 }
 
-echo json_encode([
+$out = [
     'window_days'     => $days,
     'generated_at'    => date('c'),
     'events'          => ttn_lastheard_events($days),
     'currently_keyed' => ttn_lastheard_currently_keyed(),
-], JSON_PRETTY_PRINT);
+];
+// v7 (2026-12-13): per-group rollup from the hub logger, logged-in only
+// (same gate as >3-day history). ?rollup=day|week
+if ($is_logged_in && isset($_GET['rollup'])) {
+    $period = $_GET['rollup'] === 'week' ? 'week' : 'day';
+    $out['rollup'] = ttn_lastheard_rollup($period, $period === 'week' ? 56 : 14);
+}
+echo json_encode($out, JSON_PRETTY_PRINT);

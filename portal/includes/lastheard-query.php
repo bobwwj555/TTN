@@ -98,6 +98,110 @@
  * a guess (previously flagged in ttn_lastheard_enrich_events() below as
  * blocked on exactly this unresolved question).
  */
+/**
+ * v13 (2026-12-13): hub-side Last Heard source.
+ *
+ * The hub (VM700, node 65392) now runs its own logger (ttn-lh-logger:
+ * AMI RPT_ALINKS/RPT_LINKS -> SQLite) and a LAN-only read API
+ * (ttn-lh-api, port 8095). Each AllStar row from it is one whole keyup:
+ * start, end, duration, the direct link that carried it, what sat behind
+ * that link, and a group tag from the hub's /etc/ttn-lh/tags.ini (TTN /
+ * N2KEJ 6m / AL group / ambiguous ...).
+ *
+ * OFF until /etc/ttn_config.php defines TTN_LH_API_URL, e.g.
+ *     define('TTN_LH_API_URL', 'http://172.20.7.5:8095');
+ * Undefined, unreachable, or erroring -> returns null and every caller
+ * falls back to the existing ptt_log path unchanged. 2 s timeout so a
+ * hub outage can't hang the page.
+ */
+function ttn_lh_hub_get(string $path, array $query = []): ?array {
+    static $memo = [];
+    if (!defined('TTN_LH_API_URL') || !TTN_LH_API_URL) {
+        return null;
+    }
+    $url = rtrim(TTN_LH_API_URL, '/') . $path . ($query ? '?' . http_build_query($query) : '');
+    if (array_key_exists($url, $memo)) {
+        return $memo[$url];
+    }
+    $ctx = stream_context_create(['http' => ['timeout' => 2, 'ignore_errors' => true]]);
+    $body = @file_get_contents($url, false, $ctx);
+    $data = null;
+    if ($body !== false) {
+        $data = json_decode($body, true);
+        if (!is_array($data) || isset($data['error'])) {
+            error_log('[lastheard] hub API ' . $path . ' bad response: ' . substr((string)$body, 0, 200));
+            $data = null;
+        }
+    } else {
+        error_log('[lastheard] hub API unreachable: ' . $url);
+    }
+    return $memo[$url] = $data;
+}
+
+/**
+ * sys_asl rows for a set of node numbers, keyed by asl_number. Same
+ * public/active rule the ptt_log query applies (v7): a direct link with
+ * no public+active sys_asl row is not shown on the public feed.
+ */
+function ttn_lh_sys_asl_map(array $nodes): array {
+    $nodes = array_values(array_unique(array_filter($nodes, 'strlen')));
+    if (!$nodes) {
+        return [];
+    }
+    $in = implode(',', array_fill(0, count($nodes), '?'));
+    $map = [];
+    try {
+        foreach (db_rows("SELECT asl_number, callsign, location_note, visibility, is_active
+                          FROM sys_asl WHERE asl_number IN ($in)", $nodes) as $r) {
+            $map[$r['asl_number']] = $r;
+        }
+    } catch (\Throwable $e) {
+        error_log('[lastheard] sys_asl lookup for hub rows failed: ' . $e->getMessage());
+    }
+    return $map;
+}
+
+/**
+ * Hub sessions -> the same event shape ttn_lastheard_events() already
+ * returns for AllStar, plus: duration_s, group, group_label,
+ * group_confidence, behind_count, via_label. disconnected_at is now real
+ * (the unkey time). For a gateway link such as 40245, the hub's tags say
+ * credit_owner = no, so the link owner's callsign (WA4ADT) is NOT shown
+ * as the talker -- the row names the group instead. Returns null when
+ * the hub API is off/unreachable (caller falls back to ptt_log).
+ */
+function ttn_lh_hub_allstar_events(string $since): ?array {
+    $hub = ttn_lh_hub_get('/v1/sessions', ['since' => strtotime($since), 'limit' => 20000]);
+    if ($hub === null || !isset($hub['sessions'])) {
+        return null;
+    }
+    $asl = ttn_lh_sys_asl_map(array_column($hub['sessions'], 'via_node'));
+    $out = [];
+    foreach ($hub['sessions'] as $s) {
+        $a = $asl[$s['via_node']] ?? null;
+        if (!$a || $a['visibility'] !== 'public' || (int)$a['is_active'] !== 1) {
+            continue;
+        }
+        $out[] = [
+            'mode' => 'AllStar',
+            'callsign' => $s['credit_owner'] ? $a['callsign'] : null,
+            'detail' => $s['via_node'],
+            'location' => $a['location_note'] ?: null,
+            'connected_at' => $s['start'],
+            'disconnected_at' => $s['end'],
+            'src_id' => null,
+            'duration_s' => $s['duration_s'],
+            'group' => $s['group'],
+            'group_label' => $s['group_label'],
+            'group_confidence' => $s['group_confidence'],
+            'behind_count' => $s['behind_count'],
+            'via_label' => $s['via_label'],
+            'lh_source' => 'hub',
+        ];
+    }
+    return $out;
+}
+
 function ttn_is_link_node_callsign(?string $callsign): bool {
     return $callsign !== null && preg_match('/-L$/', trim($callsign)) === 1;
 }
@@ -166,7 +270,12 @@ function ttn_lastheard_events(int $days): array {
     //    connectlog line -- close enough for this feed, but the
     //    displayed text may look different than before for some nodes
     //    (e.g. node 40245/WA4ADT has no location_note set at all yet).
-    try {
+    // v13: hub SQLite sessions first; the ptt_log block below only runs
+    // when the hub API is off or unreachable.
+    $hub_allstar = ttn_lh_hub_allstar_events($since);
+    if ($hub_allstar !== null) {
+        $events = array_merge($events, $hub_allstar);
+    } else try {
         $rows = db_rows("
             SELECT p.asl_number AS node, a.callsign AS callsign, a.location_note AS location,
                    p.event_time AS connected_at
@@ -446,6 +555,24 @@ function ttn_lastheard_enrich_events(array &$events): void {
 function ttn_lastheard_currently_keyed(): array {
     $keyed = ['AllStar' => [], 'DMR' => [], 'P25' => []];
 
+    // v13: hub's open sessions first (already stale-filtered hub-side,
+    // keyed_stale_s = 300, same 5-minute rule as below).
+    $hub = ttn_lh_hub_get('/v1/keyed');
+    if ($hub !== null && isset($hub['keyed'])) {
+        $asl = ttn_lh_sys_asl_map(array_column($hub['keyed'], 'via_node'));
+        foreach ($hub['keyed'] as $k) {
+            $a = $asl[$k['via_node']] ?? null;
+            $is_link = !$k['credit_owner'] || ttn_is_link_node_callsign($a['callsign'] ?? null);
+            $keyed['AllStar'][] = [
+                'asl_number'   => $k['via_node'],
+                'callsign'     => $is_link ? null : ($a['callsign'] ?? null),
+                'since'        => $k['start'],
+                'is_link_node' => $is_link,
+                'group_label'  => $k['group'] === 'ttn' ? null : $k['group_label'],
+            ];
+        }
+    }
+
     // v9 (2026-09-26, later same day): confirmed live -- node 40245 had a
     // 'key' row from ~23 minutes earlier with no matching 'unkey' ever
     // logged (a missed end event, exactly the case `stale` already exists
@@ -491,7 +618,7 @@ function ttn_lastheard_currently_keyed(): array {
     // sys_asl LEFT JOIN (not INNER) deliberately -- an unresolved
     // asl_number should still show as keyed, just without a callsign,
     // rather than silently vanishing from the box.
-    try {
+    if ($hub === null) try {
         $rows = db_rows("
             SELECT p.asl_number, a.callsign, p.event_time AS since
             FROM ptt_log p
@@ -574,4 +701,14 @@ function ttn_lastheard_currently_keyed(): array {
     }
 
     return $keyed;
+}
+
+/**
+ * v13: per-group keyup counts / talk minutes from the hub, for the
+ * logged-in rollup panel. null when the hub API is off.
+ */
+function ttn_lastheard_rollup(string $period = 'day', int $days = 7): ?array {
+    $r = ttn_lh_hub_get('/v1/rollup', ['period' => $period === 'week' ? 'week' : 'day',
+                                        'since' => time() - $days * 86400]);
+    return $r['rows'] ?? null;
 }

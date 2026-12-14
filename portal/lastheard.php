@@ -157,6 +157,12 @@ require_once TTN_INCLUDES . '/header.php'; // confirmed via grep on the live ind
 .lh-table .desc{color:var(--t1, #ddd)}
 .lh-table .desc .sub{color:var(--t3);font-size:0.75rem}
 .lh-empty{color:var(--t3);font-size:0.85rem;padding:1rem}
+.lh-tools{display:flex;gap:1rem;align-items:center;margin-top:1rem;font-size:0.85rem;color:var(--t3);flex-wrap:wrap}
+.lh-tools select,.lh-tools button{background:var(--panel);color:inherit;border:1px solid var(--border2);padding:0.3rem 0.6rem}
+.lh-more{text-align:center;padding:0.8rem}
+.lh-grp{display:inline-block;font-size:0.7rem;padding:0 0.4rem;border:1px solid var(--border2);color:var(--t3);margin-left:0.4rem}
+.lh-grp.ext{border-color:var(--amber);color:var(--amber)}
+.lh-rollup{margin-top:2rem}
 .lh-feed a.call-link,.lh-keyed a.call-link{color:inherit;text-decoration:none;border-bottom:1px dotted currentColor}
 .lh-feed a.call-link:hover,.lh-keyed a.call-link:hover{text-decoration:none;border-bottom-style:solid}
 </style>
@@ -166,9 +172,21 @@ require_once TTN_INCLUDES . '/header.php'; // confirmed via grep on the live ind
 
   <div class="lh-keyed" id="lh-keyed"></div>
 
+  <div class="lh-tools">
+    <label>Show <select id="lh-filter">
+      <option value="all">All traffic</option>
+      <option value="ttn">TTN only</option>
+      <option value="ext">Linked groups only</option>
+    </select></label>
+    <span id="lh-count"></span>
+  </div>
+
   <div class="lh-feed" id="lh-feed">
     <div class="lh-empty">Loading…</div>
   </div>
+  <div class="lh-more" id="lh-more"></div>
+
+  <div class="lh-rollup" id="lh-rollup"></div>
 </div>
 <script>
 const seedEvents = <?= json_encode($events) ?>;
@@ -238,6 +256,7 @@ function viaLabel(e) {
     // -- confirmed 2026-09-20, src_id is a constant gateway ID, not
     // per-talker).
     if (e.mode === 'AllStar') {
+        if (e.via_label) return e.via_label;  // v13: e.g. "WA4ADT link (Danny)"
         return e.detail ? `Node ${e.detail}` : '—';
     }
     if (e.mode === 'DMR') return 'DMR bridge';
@@ -274,8 +293,9 @@ function renderKeyed(keyed) {
             // confirmed incident (node 1900/"W4BWW-L").
             const label = mode === 'AllStar'
                 ? (r.is_link_node
-                    ? `via EchoLink link node ${r.asl_number} — remote station unknown`
+                    ? (r.group_label ? `via link node ${r.asl_number} — remote station unknown` : `via EchoLink link node ${r.asl_number} — remote station unknown`)
                     : (r.callsign ? `${qrzLink(r.callsign)} (node ${r.asl_number})` : `Node ${r.asl_number}`))
+                  + (r.group_label ? `<br><span class="lh-grp ext">${r.group_label}</span>` : '')
                 : `${qrzLink(r.callsign)} → ${tgLabel}`;
             return `<div class="box on ${r.stale ? 'stale' : ''}"><h4>${mode}${r.stale ? ' (stale?)' : ''}</h4>${label}<br><span style="color:var(--t3);font-size:0.75rem">since ${r.since}</span></div>`;
         }).join(''));
@@ -296,12 +316,35 @@ function enrichSummary(e) {
     return bits.join(' · ');
 }
 
-function renderFeed(events) {
+// v13 (2026-12-13): the old hard 50-row slice is gone. Rows page in
+// 100 at a time ("Show more"), and a filter splits TTN traffic from
+// linked non-TTN groups using the hub logger's group tag (rows from the
+// ptt_log fallback carry no tag and count as "all" only).
+let lhShown = 100;
+let lhLast = [];
+function lhFilter(events) {
+    const f = document.getElementById('lh-filter').value;
+    if (f === 'all') return events;
+    return events.filter(e => e.mode === 'AllStar' && e.group
+        && (f === 'ttn' ? e.group === 'ttn' : e.group !== 'ttn'));
+}
+function fmtDur(s) {
+    if (s === null || s === undefined) return '';
+    s = Math.round(s);
+    return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+function renderFeed(allEvents) {
+    lhLast = allEvents;
     const el = document.getElementById('lh-feed');
+    const events = lhFilter(allEvents);
+    document.getElementById('lh-count').textContent = `${events.length} rows`;
+    const more = document.getElementById('lh-more');
+    more.innerHTML = events.length > lhShown
+        ? `<button onclick="lhShown += 100; renderFeed(lhLast)">Show more (${events.length - lhShown} left)</button>` : '';
     if (!events.length) { el.innerHTML = '<div class="lh-empty">No activity in this window.</div>'; return; }
     // Already newest-first -- ttn_lastheard_events() returns connected_at
     // DESC server-side, so no client-side sort needed here.
-    const rows = events.slice(0, 50).map(e => {
+    const rows = events.slice(0, lhShown).map(e => {
         const extra = enrichSummary(e);
         const locHtml = e.location ? `<div class="sub">${e.location}</div>` : '';
         const extraHtml = extra ? `<div class="sub">${extra}</div>` : '';
@@ -318,6 +361,13 @@ function renderFeed(events) {
         // with neither a callsign nor a link-out, since the registered
         // owner isn't who's actually occupying it (the confirmed
         // incident this round -- see file header).
+        // v13: hub logger's group tag. Non-TTN groups are marked so linked
+        // traffic (e.g. N2KEJ 6m / AL group through 40245) is visibly not
+        // counted as TTN use. 'ambiguous' = more than one group sat behind
+        // the link; the hub can't see past the adjacent node to say which.
+        const grpHtml = e.group
+            ? `<div class="sub"><span class="lh-grp ${e.group !== 'ttn' ? 'ext' : ''}" title="${e.group_confidence || ''}">${e.group_label}${e.group_confidence === 'ambiguous' ? ' ?' : ''}</span>${e.behind_count ? ` <span>${e.behind_count} nodes behind link</span>` : ''}</div>`
+            : '';
         const relayHtml = e.relayed_from
             ? `<div class="sub">Relayed from <a class="call-link" href="http://stats.allstarlink.org/nodeinfo.cgi?node=${encodeURIComponent(e.relayed_from)}" target="_blank" rel="noopener">AllStar node ${e.relayed_from}</a></div>`
             : (e.relayed_via_link_node
@@ -328,9 +378,9 @@ function renderFeed(events) {
             <td class="mode">${e.mode}</td>
             <td class="idcol">${idLink(e)}</td>
             <td class="via">${viaLabel(e)}</td>
-            <td class="call">${qrzLink(e.callsign)}</td>
-            <td class="ts">${e.connected_at}</td>
-            <td class="desc">${locHtml}${extraHtml}${relayHtml}</td>
+            <td class="call">${e.callsign ? qrzLink(e.callsign) : (e.group && e.group !== 'ttn' ? '<span class="idle">via link — station unknown</span>' : '—')}</td>
+            <td class="ts">${e.connected_at}${e.duration_s != null ? ` <span style="color:var(--t3)">· ${fmtDur(e.duration_s)}</span>` : ''}</td>
+            <td class="desc">${grpHtml}${locHtml}${extraHtml}${relayHtml}</td>
         </tr>`;
     }).join('');
     el.innerHTML = `<table class="lh-table">
@@ -341,6 +391,22 @@ function renderFeed(events) {
 
 renderKeyed(seedKeyed);
 renderFeed(seedEvents);
+document.getElementById('lh-filter').addEventListener('change', () => { lhShown = 100; renderFeed(lhLast); });
+
+// v13: rollup panel -- the feed only returns `rollup` to a logged-in
+// session, so anonymous visitors simply never see this section.
+async function loadRollup() {
+    try {
+        const res = await fetch('/api/lastheard-feed.php?days=1&rollup=day');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data.rollup || !data.rollup.length) return;
+        const rows = data.rollup.map(r => `<tr><td class="ts">${r.period}</td><td>${r.group_label}</td><td>${r.sessions}</td><td>${r.talk_minutes}</td><td class="via">${(r.via_nodes || []).join(', ')}</td></tr>`).join('');
+        document.getElementById('lh-rollup').innerHTML = `<h3>Daily rollup by group (operators only)</h3>
+          <div class="lh-feed"><table class="lh-table"><thead><tr><th>Day</th><th>Group</th><th>Keyups</th><th>Talk min</th><th>Via</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    } catch (e) { console.error('[lastheard] rollup load failed:', e); }
+}
+loadRollup();
 document.getElementById('lh-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
 
 async function refresh() {
