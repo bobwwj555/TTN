@@ -62,6 +62,7 @@ require_once TTN_INCLUDES . '/admin_nav.php';
         <a href="<?= $site_url ?>/admin/team.php" class="btn btn-secondary">Edit Team</a>
         <a href="<?= $site_url ?>/admin/pages.php" class="btn btn-secondary">Edit Docs</a>
         <a href="<?= $site_url ?>/admin/roadmap.php" class="btn btn-secondary">Edit Roadmap</a>
+        <a href="<?= $site_url ?>/admin/collectors.php" class="btn btn-secondary">My Collectors</a>
         <?php if ($is_admin): ?>
         <a href="<?= $site_url ?>/admin/settings.php" class="btn btn-secondary">Settings</a>
         <?php endif; ?>
