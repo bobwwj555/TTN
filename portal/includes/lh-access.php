@@ -132,7 +132,7 @@ function ttn_lh_public_events(array $events): array {
     if (ttn_lh_can('row_drilldown')) {
         return $events;
     }
-    $drill = ['src_id', 'behind_count', 'via_label', 'group_confidence', 'talker_node', 'hub_id', 'note_count'];
+    $drill = ['src_id', 'behind_count', 'via_label', 'group_confidence', 'hub_id', 'note_count'];   // talker_node public since v3 (node numbers are public)
     foreach ($events as &$e) {
         foreach ($drill as $k) {
             unset($e[$k]);

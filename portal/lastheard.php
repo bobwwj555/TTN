@@ -500,7 +500,14 @@ function lhWireForms(key, hub) {
 function lhCallCell(e) {
     if (e.mode === 'AllStar' && /^\d+$/.test(String(e.detail || ''))) {
         const call = e.link_owner || e.callsign;
-        return linkTalker(call, e.detail, e) + (e.talker_source ? ` <span class="lh-grp">${e.talker_source}</span>` : '');
+        // v18: a remote collector named the node that really keyed behind
+        // the link -> "N2KEJ 27233 (link) via 40245"
+        if (e.talker_source === 'collector' && e.talker_node && String(e.talker_node) !== String(e.detail)) {
+            return linkTalker(call, e.talker_node, e) + ` <span class="kv">via ${e.detail}</span>`;
+        }
+        const badge = e.talker_source && !String(e.talker_source).startsWith('collector')
+            ? ` <span class="lh-grp">${e.talker_source}</span>` : '';
+        return linkTalker(call, e.detail, e) + badge;
     }
     return e.callsign ? qrzLink(e.callsign) + (e.talker_source ? ` <span class="lh-grp">${e.talker_source}</span>` : '') : '—';
 }

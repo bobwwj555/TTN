@@ -287,6 +287,22 @@ function ttn_lh_merge_transmissions(array $events): array {
     return $out;
 }
 
+/** v20: POST JSON to the hub API (collector relay). null on failure. */
+function ttn_lh_hub_post(string $path, array $body): ?array {
+    if (!defined('TTN_LH_API_URL') || !TTN_LH_API_URL) {
+        return null;
+    }
+    $ctx = stream_context_create(['http' => ['method' => 'POST', 'timeout' => 5, 'ignore_errors' => true,
+        'header' => "Content-Type: application/json\r\n", 'content' => json_encode($body)]]);
+    $r = @file_get_contents(rtrim(TTN_LH_API_URL, '/') . $path, false, $ctx);
+    $d = $r === false ? null : json_decode($r, true);
+    if (!is_array($d) || isset($d['error'])) {
+        error_log('[collector] hub post failed: ' . substr((string)$r, 0, 200));
+        return null;
+    }
+    return $d;
+}
+
 /**
  * v16: start time of the hub's earliest session in this window, any node
  * (before the public filter), as 'Y-m-d H:i:s'. ptt_log fills the AllStar
