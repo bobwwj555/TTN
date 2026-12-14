@@ -94,6 +94,18 @@ if ($mode === 'AllStar' && $hub_id) {
                 'via_node', 'via_label', 'via_info', 'start', 'end', 'duration_s', 'end_reason',
                 'behind', 'behind_info', 'behind_method', 'group', 'group_label', 'group_confidence',
                 'talker', 'talker_call', 'talker_source', 'tree', 'ttn_linked', 'tree_info']));
+            // Callsign for every tree node: hub astdb first; TTN's own private
+            // nodes (1800/1801/1900/1901) aren't in AllStarLink's node list, so
+            // fill any gap from sys_asl -- TTN's own node table.
+            $tree = array_map('strval', $out['hub']['tree'] ?? []);
+            $info = $out['hub']['tree_info'] ?? [];
+            $missing = array_values(array_filter($tree, fn($n) => empty($info[$n])));
+            if ($missing) {
+                foreach (ttn_lh_sys_asl_map($missing) as $n => $a) {
+                    if (!empty($a['callsign'])) $info[$n] = $a['callsign'];
+                }
+            }
+            $out['hub']['tree_info'] = $info ?: (object)[];
             break;
         }
     }
