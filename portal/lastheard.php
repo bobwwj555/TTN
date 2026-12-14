@@ -328,7 +328,7 @@ function renderKeyed(keyed) {
             const label = mode === 'AllStar'
                 ? (r.link_owner ? linkTalker(r.link_owner, r.asl_number, null) : r.is_link_node
                     ? (r.group_label ? `via link node ${r.asl_number} — remote station unknown` : `via EchoLink link node ${r.asl_number} — remote station unknown`)
-                    : (r.callsign ? `${qrzLink(r.callsign)}${r.talker_source ? ` (${r.talker_source} via ${r.asl_number})` : ` (node ${r.asl_number})`}` : `Node ${r.asl_number}`))
+                    : (r.callsign ? (r.talker_source ? `${qrzLink(r.callsign)} (${r.talker_source} via ${r.asl_number})` : linkTalker(r.callsign, r.asl_number, null)) : `Node ${r.asl_number}`))
 
                 : `${qrzLink(r.callsign)} → ${tgLabel}`;
             return `<div class="box on ${r.stale ? 'stale' : ''}"><h4>${mode}${r.stale ? ' (stale?)' : ''}</h4>${label}<br><span style="color:var(--t3);font-size:0.75rem">since ${r.since}</span></div>`;
@@ -483,6 +483,19 @@ function lhWireForms(key, hub) {
     panel.addEventListener('click', ev => ev.stopPropagation());
 }
 
+// v17: every AllStar node row reads "CALL NODE (link)" -- 40245 and TTN
+// nodes alike (e.g. "K4CP 625410 (link)"); the "(link)" tooltip carries the
+// node path for signed-in viewers. A talker named past the node (EchoLink
+// caller on 1900) keeps its source badge. IAX clients (no node number) and
+// DMR/P25 rows show just the callsign.
+function lhCallCell(e) {
+    if (e.mode === 'AllStar' && /^\d+$/.test(String(e.detail || ''))) {
+        const call = e.link_owner || e.callsign;
+        return linkTalker(call, e.detail, e) + (e.talker_source ? ` <span class="lh-grp">${e.talker_source}</span>` : '');
+    }
+    return e.callsign ? qrzLink(e.callsign) + (e.talker_source ? ` <span class="lh-grp">${e.talker_source}</span>` : '') : '—';
+}
+
 function fmtDur(s) {
     if (s === null || s === undefined) return '';
     s = Math.round(s);
@@ -547,7 +560,7 @@ function renderFeed(allEvents) {
             <td class="mode">${e.mode}${badges}</td>
             <td class="idcol">${idLink(e)}</td>
             <td class="via">${viaLabel(e)}</td>
-            <td class="call">${e.link_owner ? linkTalker(e.link_owner, e.detail, e) : (e.callsign ? qrzLink(e.callsign) + (e.talker_source ? ` <span class="lh-grp">${e.talker_source}</span>` : '') : '—')}</td>
+            <td class="call">${lhCallCell(e)}</td>
             <td class="ts">${e.connected_at}${e.duration_s != null ? ` <span style="color:var(--t3)">· ${fmtDur(e.duration_s)}</span>` : ''}</td>
             <td class="desc">${grpHtml}${locHtml}${extraHtml}${originHtml}${relayHtml}</td>
         </tr>`;
