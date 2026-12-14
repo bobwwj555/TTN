@@ -180,15 +180,21 @@ require_once TTN_INCLUDES . '/header.php'; // confirmed via grep on the live ind
   <div class="lh-keyed" id="lh-keyed"></div>
 
   <div class="lh-tools">
-    <div class="lh-chips" id="lh-chips">
-      <button class="chip on" data-f="all">All</button>
+    <div class="lh-chips" data-group="mode">
+      <button class="chip on" data-f="all">All modes</button>
       <button class="chip" data-f="AllStar">AllStar</button>
       <button class="chip" data-f="DMR">DMR</button>
       <button class="chip" data-f="P25">P25</button>
-      <button class="chip" data-f="ttn">TTN</button>
-      <button class="chip" data-f="ext">Linked</button>
     </div>
-    <input id="lh-search" type="search" placeholder="Callsign or node" autocomplete="off">
+    <div class="lh-chips" data-group="cat">
+      <button class="chip on" data-f="all">Everyone</button>
+      <button class="chip" data-f="ttn">TTN</button>
+      <button class="chip" data-f="guest">Guests</button>
+      <button class="chip" data-f="linked">Linked</button>
+    </div>
+    <select id="lh-node"><option value="">Any node</option></select>
+    <select id="lh-tg"><option value="">Any talkgroup</option></select>
+    <input id="lh-search" type="search" placeholder="Callsign" autocomplete="off">
     <select id="lh-days" style="display:none">
       <option value="3">3 days</option>
       <option value="7">7 days</option>
@@ -341,22 +347,45 @@ function enrichSummary(e) {
 // ptt_log fallback carry no tag and count as "all" only).
 let lhShown = 100;
 let lhLast = [];
-// v14: filter chips (mode / TTN / Linked) + callsign-or-node search, on
-// whatever window this visitor is allowed (public: 3 days).
-let lhChip = 'all';
+// v15: filters combine (AND): mode chip, category chip, node, talkgroup,
+// callsign search. All modes shown by default -- P25 included (no
+// default-off "chatter" class). Categories:
+//   TTN    -- a TTN node keyed with no other talker known
+//   Guests -- someone reaching TTN directly who isn't a TTN node or a
+//             linked network: EchoLink callers, IAX/DVSwitch clients,
+//             DMR/P25 digital-side talkers
+//   Linked -- traffic through a linked non-TTN node (e.g. 40245)
+// Bridge relays with no visible origin match only "Everyone".
+const lhF = { mode: 'all', cat: 'all' };
+function lhCategory(e) {
+    if (e.mode === 'AllStar') {
+        if (e.link_owner || (e.group && e.group !== 'ttn')) return 'linked';
+        if (e.talker_source) return 'guest';          // echolink / iax / DMR / P25 carried in
+        return e.group === 'ttn' || !e.group ? 'ttn' : 'linked';
+    }
+    if (e.relay_unmatched) return null;
+    return 'guest';                                     // DMR/P25 digital-side talker
+}
+function lhNode(e) { return e.mode === 'AllStar' ? String(e.detail || '') : ''; }
+function lhTg(e)   { return e.mode !== 'AllStar' && e.detail ? `${e.mode} ${e.detail}` : ''; }
 function lhFilter(events) {
     const q = (document.getElementById('lh-search').value || '').trim().toUpperCase();
+    const node = document.getElementById('lh-node').value;
+    const tg = document.getElementById('lh-tg').value;
     return events.filter(e => {
-        if (lhChip === 'AllStar' || lhChip === 'DMR' || lhChip === 'P25') {
-            if (e.mode !== lhChip) return false;
-        } else if (lhChip === 'ttn') {
-            if (!(e.mode === 'AllStar' && e.group === 'ttn')) return false;
-        } else if (lhChip === 'ext') {
-            if (!(e.mode === 'AllStar' && e.group && e.group !== 'ttn')) return false;
-        }
+        if (lhF.mode !== 'all' && e.mode !== lhF.mode) return false;
+        if (lhF.cat !== 'all' && lhCategory(e) !== lhF.cat) return false;
+        if (node && lhNode(e) !== node) return false;
+        if (tg && lhTg(e) !== tg) return false;
         if (!q) return true;
-        return [e.callsign, e.link_owner, e.detail].some(v => v && String(v).toUpperCase().includes(q));
+        return [e.callsign, e.link_owner].some(v => v && String(v).toUpperCase().includes(q));
     });
+}
+// Node / talkgroup choices come from the rows in the current window.
+function lhFillSelect(id, values, anyLabel) {
+    const el = document.getElementById(id), cur = el.value;
+    const opts = [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    el.innerHTML = `<option value="">${anyLabel}</option>` + opts.map(v => `<option${v === cur ? ' selected' : ''}>${escAttr(v)}</option>`).join('');
 }
 // v17: linked non-TTN node as talker line -- "WA4ADT 40245 (link)". The
 // "(link)" carries a hover/tap tooltip (via label, nodes behind, group);
@@ -377,6 +406,8 @@ function fmtDur(s) {
 }
 function renderFeed(allEvents) {
     lhLast = allEvents;
+    lhFillSelect('lh-node', allEvents.map(lhNode), 'Any node');
+    lhFillSelect('lh-tg', allEvents.map(lhTg), 'Any talkgroup');
     const el = document.getElementById('lh-feed');
     const events = lhFilter(allEvents);
     document.getElementById('lh-count').textContent = `${events.length} transmissions`;
@@ -442,11 +473,12 @@ function renderFeed(allEvents) {
 
 renderKeyed(seedKeyed);
 renderFeed(seedEvents);
-document.querySelectorAll('#lh-chips .chip').forEach(b => b.addEventListener('click', () => {
-    document.querySelectorAll('#lh-chips .chip').forEach(x => x.classList.remove('on'));
-    b.classList.add('on'); lhChip = b.dataset.f; lhShown = 100; renderFeed(lhLast);
-}));
-document.getElementById('lh-search').addEventListener('input', () => { lhShown = 100; renderFeed(lhLast); });
+document.querySelectorAll('.lh-chips').forEach(g => g.querySelectorAll('.chip').forEach(b => b.addEventListener('click', () => {
+    g.querySelectorAll('.chip').forEach(x => x.classList.remove('on'));
+    b.classList.add('on'); lhF[g.dataset.group] = b.dataset.f; lhShown = 100; renderFeed(lhLast);
+})));
+['lh-search', 'lh-node', 'lh-tg'].forEach(id => document.getElementById(id)
+    .addEventListener(id === 'lh-search' ? 'input' : 'change', () => { lhShown = 100; renderFeed(lhLast); }));
 // v14: older history only for the 'history' tier (the API enforces it too)
 if (lhAccess.includes('history')) {
     const d = document.getElementById('lh-days');
