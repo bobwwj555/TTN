@@ -452,7 +452,8 @@ async function lhLoadPanel(key, hub) {
     // behind it = where this transmission went out to
     const own = new Set([String(e.detail), ...(h.behind || []).map(String)]);
     const heard = (h.tree || []).filter(n => !own.has(String(n)))
-        .map(n => n + (h.tree_info && h.tree_info[n] ? ` ${h.tree_info[n]}` : ''));
+        .map(n => n + (h.tree_info && h.tree_info[n] ? ` ${h.tree_info[n]}` : '')
+                    + (h.tree_label && h.tree_label[n] ? ` (${h.tree_label[n]})` : ''));
     const anns = (d.annotations || []).map(a => `<div class="lh-ann${a.kind === 'correction' && a.active != 1 ? ' off' : ''}">
         ${a.kind === 'correction' ? `<b>Correction</b> callsign → ${lhEsc(a.value)}${a.body ? ' — ' + lhEsc(a.body) : ''}` : lhEsc(a.body)}
         <div class="kv">${lhEsc(a.author_call)} · ${lhEsc(a.created_at)}${a.kind === 'correction' && a.active == 1 && d.can && d.can.corrections ? ` · <button data-withdraw="${a.id}">withdraw</button>` : ''}</div></div>`).join('');

@@ -93,7 +93,7 @@ if ($mode === 'AllStar' && $hub_id) {
             $out['hub'] = array_intersect_key($s, array_flip([
                 'via_node', 'via_label', 'via_info', 'start', 'end', 'duration_s', 'end_reason',
                 'behind', 'behind_info', 'behind_method', 'group', 'group_label', 'group_confidence',
-                'talker', 'talker_call', 'talker_source', 'tree', 'ttn_linked', 'tree_info']));
+                'talker', 'talker_call', 'talker_source', 'tree', 'ttn_linked', 'tree_info', 'tree_label']));
             // Callsign for every tree node: hub astdb first; TTN's own private
             // nodes (1800/1801/1900/1901) aren't in AllStarLink's node list, so
             // fill any gap from sys_asl -- TTN's own node table.
