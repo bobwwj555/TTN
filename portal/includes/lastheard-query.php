@@ -99,6 +99,9 @@
  * blocked on exactly this unresolved question).
  */
 /**
+ * v16 (2026-12-13 22:45): hub + ptt_log hybrid for AllStar history --
+ * ptt_log before the hub's first keyup, hub after. See ttn_lh_hub_first_start().
+ *
  * v15 (2026-12-13 22:25): one transmission = one entry -- bridge
  * relays fold into their AllStar keyup, digital-side talkers stay as
  * their own entry with the AllStar carry folded in. See
@@ -282,6 +285,25 @@ function ttn_lh_merge_transmissions(array $events): array {
 }
 
 /**
+ * v16: start time of the hub's earliest session in this window, any node
+ * (before the public filter), as 'Y-m-d H:i:s'. ptt_log fills the AllStar
+ * history before this. When the hub has no sessions in the window at all,
+ * returns 'now' so ptt_log covers the whole window. Same memoized
+ * /v1/sessions call ttn_lh_hub_allstar_events() already made -- no extra
+ * request.
+ */
+function ttn_lh_hub_first_start(string $since): ?string {
+    $hub = ttn_lh_hub_get('/v1/sessions', ['since' => strtotime($since), 'limit' => 20000]);
+    if ($hub === null || !isset($hub['sessions'])) {
+        return null;
+    }
+    if (!$hub['sessions']) {
+        return date('Y-m-d H:i:s');
+    }
+    return min(array_column($hub['sessions'], 'start'));
+}
+
+/**
  * sys_asl rows for a set of node numbers, keyed by asl_number. Same
  * public/active rule the ptt_log query applies (v7): a direct link with
  * no public+active sys_asl row is not shown on the public feed.
@@ -429,9 +451,18 @@ function ttn_lastheard_events(int $days): array {
     // v13: hub SQLite sessions first; the ptt_log block below only runs
     // when the hub API is off or unreachable.
     $hub_allstar = ttn_lh_hub_allstar_events($since);
+    // v16 (2026-12-13 22:45): HYBRID. The hub logger only has data from the
+    // moment it was installed, so switching the source wholesale emptied the
+    // AllStar history and stranded every earlier DMR/P25 relay as "origin not
+    // shown" (419 of them on day one). Now: hub sessions from the hub's
+    // earliest keyup in this window onward; ptt_log for everything before
+    // that. With no hub keyups yet, it is 100% ptt_log, same as before.
+    $ptt_until = null;
     if ($hub_allstar !== null) {
         $events = array_merge($events, $hub_allstar);
-    } else try {
+        $ptt_until = ttn_lh_hub_first_start($since);   // 'Y-m-d H:i:s' or null
+    }
+    if ($hub_allstar === null || $ptt_until !== null) try {
         $rows = db_rows("
             SELECT p.asl_number AS node, a.callsign AS callsign, a.location_note AS location,
                    p.event_time AS connected_at
@@ -442,6 +473,9 @@ function ttn_lastheard_events(int $days): array {
             ORDER BY p.event_time DESC
         ", [$since]);
         foreach ($rows as $r) {
+            if ($ptt_until !== null && $r['connected_at'] >= $ptt_until) {
+                continue;   // v16: the hub covers this stretch
+            }
             $events[] = [
                 'mode' => 'AllStar', 'callsign' => $r['callsign'], 'detail' => $r['node'],
                 'location' => $r['location'] ?: null,
