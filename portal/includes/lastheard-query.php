@@ -130,6 +130,21 @@
  * falls back to the existing ptt_log path unchanged. 2 s timeout so a
  * hub outage can't hang the page.
  */
+/**
+ * Fix #4 (2026-12-14): the hub API needs a shared secret. It lives in
+ * /etc/ttn/lh_api_secret on CT713 (root:www-data 0640), never in the repo.
+ */
+function ttn_lh_hub_auth_header(): string {
+    static $h = null;
+    if ($h === null) {
+        $k = @file_get_contents('/etc/ttn/lh_api_secret');
+        $k = $k === false ? '' : trim($k);
+        if ($k === '') error_log('[lastheard] /etc/ttn/lh_api_secret missing or unreadable -- hub API will refuse');
+        $h = $k === '' ? '' : "X-TTN-LH-Key: $k\r\n";
+    }
+    return $h;
+}
+
 function ttn_lh_hub_get(string $path, array $query = []): ?array {
     static $memo = [];
     if (!defined('TTN_LH_API_URL') || !TTN_LH_API_URL) {
@@ -139,7 +154,7 @@ function ttn_lh_hub_get(string $path, array $query = []): ?array {
     if (array_key_exists($url, $memo)) {
         return $memo[$url];
     }
-    $ctx = stream_context_create(['http' => ['timeout' => 2, 'ignore_errors' => true]]);
+    $ctx = stream_context_create(['http' => ['timeout' => 2, 'ignore_errors' => true, 'header' => ttn_lh_hub_auth_header()]]);
     $body = @file_get_contents($url, false, $ctx);
     $data = null;
     if ($body !== false) {
@@ -293,7 +308,7 @@ function ttn_lh_hub_post(string $path, array $body): ?array {
         return null;
     }
     $ctx = stream_context_create(['http' => ['method' => 'POST', 'timeout' => 5, 'ignore_errors' => true,
-        'header' => "Content-Type: application/json\r\n", 'content' => json_encode($body)]]);
+        'header' => "Content-Type: application/json\r\n" . ttn_lh_hub_auth_header(), 'content' => json_encode($body)]]);
     $r = @file_get_contents(rtrim(TTN_LH_API_URL, '/') . $path, false, $ctx);
     $d = $r === false ? null : json_decode($r, true);
     if (!is_array($d) || isset($d['error'])) {
