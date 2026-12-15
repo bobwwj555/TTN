@@ -8,6 +8,7 @@
  */
 require_once '/etc/ttn_config.php';
 require_once TTN_INCLUDES . '/db.php';
+require_once TTN_INCLUDES . '/collector-access.php';   // fix #3: re-check the code's maker at trade time
 
 $site = rtrim(s('site_url', 'https://ttn.radio'), '/');
 function ci_fail(int $c, string $m) { header('Content-Type: text/plain');   // 200 on purpose: curl -f would hide the message
@@ -28,6 +29,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Content-Type: text/plain');
     $row = ci_code_row((string)($_POST['code'] ?? ''));
     if (!$row) { http_response_code(403); echo "ERR setup code used or expired"; exit; }
+    if (!ttn_collector_op_may((int)$row['operator_id'], (string)$row['host_node'])) {
+        http_response_code(403); echo "ERR the login that made this code may no longer set up node {$row['host_node']}"; exit;
+    }
     $tok = bin2hex(random_bytes(24));
     db_transaction(function () use ($row, $tok) {
         db_execute("UPDATE lh_collector_enroll SET used_at = NOW(), used_ip = ? WHERE id = ? AND used_at IS NULL",
