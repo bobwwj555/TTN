@@ -221,9 +221,11 @@ require_once TTN_INCLUDES . '/header.php'; // confirmed via grep on the live ind
   <div class="lh-rollup" id="lh-rollup"></div>
 </div>
 <script>
-const seedEvents = <?= json_encode($events) ?>;
-const seedKeyed  = <?= json_encode($keyed) ?>;
-const lhAccess   = <?= json_encode($lh_access) ?>;   // v14: feature keys this visitor may use
+// fix #2 (2026-12-14): every value that goes into HTML is escaped (lhEsc/escAttr),
+// and the seed JSON is hex-escaped so it cannot end the script block.
+const seedEvents = <?= json_encode($events, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+const seedKeyed  = <?= json_encode($keyed, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+const lhAccess   = <?= json_encode($lh_access, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;   // v14: feature keys this visitor may use
 let lhDays = 3;
 
 function qrzLink(call) {
@@ -231,7 +233,7 @@ function qrzLink(call) {
     // em-dash placeholder unchanged when there's no callsign to link.
     if (!call) return '—';
     const safe = String(call);
-    return `<a class="call-link" href="https://www.qrz.com/db/${encodeURIComponent(safe)}" target="_blank" rel="noopener">${safe}</a>`;
+    return `<a class="call-link" href="https://www.qrz.com/db/${encodeURIComponent(safe)}" target="_blank" rel="noopener">${lhEsc(safe)}</a>`;
 }
 
 function idLink(e) {
@@ -266,18 +268,18 @@ function idLink(e) {
     //    grant-facing page. Worth revisiting if/when DVRef's real page
     //    structure gets confirmed.
     if (e.mode === 'AllStar' && e.detail) {
-        return `<a class="call-link" href="http://stats.allstarlink.org/nodeinfo.cgi?node=${encodeURIComponent(e.detail)}" target="_blank" rel="noopener">${e.detail}</a>`;
+        return `<a class="call-link" href="http://stats.allstarlink.org/nodeinfo.cgi?node=${encodeURIComponent(e.detail)}" target="_blank" rel="noopener">${lhEsc(e.detail)}</a>`;
     }
     if (e.mode === 'DMR') {
         if (e.detail) {
-            return `<a class="call-link" href="https://tgif.network/lastheard.php" target="_blank" rel="noopener">${e.detail}</a>`;
+            return `<a class="call-link" href="https://tgif.network/lastheard.php" target="_blank" rel="noopener">${lhEsc(e.detail)}</a>`;
         }
         return '—';
     }
     if (e.mode === 'P25' && e.detail) {
-        return `<a class="call-link" href="https://www.pistar.uk/p25_reflectors.php" target="_blank" rel="noopener">${e.detail}</a>`;
+        return `<a class="call-link" href="https://www.pistar.uk/p25_reflectors.php" target="_blank" rel="noopener">${lhEsc(e.detail)}</a>`;
     }
-    return e.detail || '—';
+    return e.detail ? lhEsc(e.detail) : '—';
 }
 
 function viaLabel(e) {
@@ -318,8 +320,8 @@ function renderKeyed(keyed) {
             // rows -- see that function's comment for why this links to
             // the bare page rather than a per-talkgroup URL.
             const tgLabel = mode === 'DMR' && r.talkgroup
-                ? `<a class="call-link" href="https://tgif.network/lastheard.php" target="_blank" rel="noopener">${r.talkgroup}</a>`
-                : (r.talkgroup || '—');
+                ? `<a class="call-link" href="https://tgif.network/lastheard.php" target="_blank" rel="noopener">${lhEsc(r.talkgroup)}</a>`
+                : (r.talkgroup ? lhEsc(r.talkgroup) : '—');
             // v12: a link-type node (r.is_link_node -- EchoLink's own
             // "-L" registration suffix) never shows its registered
             // owner's callsign here -- that owner isn't necessarily who
@@ -327,11 +329,11 @@ function renderKeyed(keyed) {
             // confirmed incident (node 1900/"W4BWW-L").
             const label = mode === 'AllStar'
                 ? (r.link_owner ? linkTalker(r.link_owner, r.asl_number, null) : r.is_link_node
-                    ? (r.group_label ? `via link node ${r.asl_number} — remote station unknown` : `via EchoLink link node ${r.asl_number} — remote station unknown`)
-                    : (r.callsign ? (r.talker_source ? `${qrzLink(r.callsign)} (${r.talker_source} via ${r.asl_number})` : linkTalker(r.callsign, r.asl_number, null)) : `Node ${r.asl_number}`))
+                    ? (r.group_label ? `via link node ${lhEsc(r.asl_number)} — remote station unknown` : `via EchoLink link node ${lhEsc(r.asl_number)} — remote station unknown`)
+                    : (r.callsign ? (r.talker_source ? `${qrzLink(r.callsign)} (${lhEsc(r.talker_source)} via ${lhEsc(r.asl_number)})` : linkTalker(r.callsign, r.asl_number, null)) : `Node ${lhEsc(r.asl_number)}`))
 
                 : `${qrzLink(r.callsign)} → ${tgLabel}`;
-            return `<div class="box on ${r.stale ? 'stale' : ''}"><h4>${mode}${r.stale ? ' (stale?)' : ''}</h4>${label}<br><span style="color:var(--t3);font-size:0.75rem">since ${r.since}</span></div>`;
+            return `<div class="box on ${r.stale ? 'stale' : ''}"><h4>${mode}${r.stale ? ' (stale?)' : ''}</h4>${label}<br><span style="color:var(--t3);font-size:0.75rem">since ${lhEsc(r.since)}</span></div>`;
         }).join(''));
     }
     el.innerHTML = boxes.join('');
@@ -347,7 +349,7 @@ function enrichSummary(e) {
     if (en.radioid && en.radioid.name) bits.push(en.radioid.name + (en.radioid.city ? ` (${en.radioid.city}, ${en.radioid.state || ''})`.replace(', )', ')') : ''));
     else if (en.qrz && en.qrz.name) bits.push(en.qrz.name + (en.qrz.location ? ` (${en.qrz.location})` : ''));
     if (en.allstarlink && en.allstarlink.freq) bits.push(en.allstarlink.freq + (en.allstarlink.ctcss ? ` / ${en.allstarlink.ctcss}` : ''));
-    return bits.join(' · ');
+    return lhEsc(bits.join(' · '));   // fix #2: plain text out
 }
 
 // v13 (2026-12-13): the old hard 50-row slice is gone. Rows page in
@@ -399,7 +401,7 @@ function lhFillSelect(id, values, anyLabel) {
 // v17: linked non-TTN node as talker line -- "WA4ADT 40245 (link)". The
 // "(link)" carries a hover/tap tooltip (via label, nodes behind, group);
 // nothing extra on the row itself.
-function escAttr(t) { return String(t).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+function escAttr(t) { return lhEsc(t); }   // fix #2: one escaper for text and attributes
 function linkTalker(owner, node, e) {
     const tip = [];
     if (e && e.via_label) tip.push(e.via_label);
@@ -409,7 +411,7 @@ function linkTalker(owner, node, e) {
         tip.push(e.behind_count ? `${e.behind_count} nodes behind link` : 'no nodes behind link');
     if (e && e.group_label && ['direct', 'behind_single', 'probable'].includes(e.group_confidence)) tip.push(e.group_label);
     const t = tip.length ? ` data-tip="${escAttr(tip.join(' · '))}" tabindex="0"` : '';
-    return `${owner ? qrzLink(owner) + ' ' : ''}${node} <span class="lh-tip"${t}>(link)</span>`;
+    return `${owner ? qrzLink(owner) + ' ' : ''}${lhEsc(node)} <span class="lh-tip"${t}>(link)</span>`;
 }
 // v16: row drill-down (row_drilldown tier). Click a row -> detail panel
 // under it: times, IDs, via / nodes behind the link, TTN nodes linked at
@@ -418,7 +420,10 @@ function linkTalker(owner, node, e) {
 let lhRowsShown = [];
 let lhOpen = null;          // {key, html}
 let lhCsrf = null;
-function lhEsc(t) { return t == null ? '' : String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function lhEsc(t) {   // fix #2: safe in text and in quoted attributes
+    return t == null ? '' : String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 function lhWireDrill() {
     document.querySelectorAll('#lh-feed tr.lh-click').forEach(tr => tr.addEventListener('click', () => lhToggle(tr)));
     if (lhOpen) {
@@ -445,7 +450,7 @@ async function lhLoadPanel(key, hub) {
         d = await r.json();
     } catch (err) { d = { error: 'could not load detail' }; }
     lhCsrf = d.csrf || lhCsrf;
-    const kv = (k, v) => v == null || v === '' || (Array.isArray(v) && !v.length) ? '' : `<div class="kv">${k}: <b>${lhEsc(Array.isArray(v) ? v.join(', ') : v)}</b></div>`;
+    const kv = (k, v) => v == null || v === '' || (Array.isArray(v) && !v.length) ? '' : `<div class="kv">${lhEsc(k)}: <b>${lhEsc(Array.isArray(v) ? v.join(', ') : v)}</b></div>`;
     const h = d.hub || {};
     const behind = (h.behind || []).map(n => n + (h.behind_info && h.behind_info[n] ? ` ${h.behind_info[n].call}` : ''));
     // every node in the hub tree except the one that keyed and the nodes
@@ -456,7 +461,7 @@ async function lhLoadPanel(key, hub) {
                     + (h.tree_label && h.tree_label[n] ? ` (${h.tree_label[n]})` : ''));
     const anns = (d.annotations || []).map(a => `<div class="lh-ann${a.kind === 'correction' && a.active != 1 ? ' off' : ''}">
         ${a.kind === 'correction' ? `<b>Correction</b> callsign → ${lhEsc(a.value)}${a.body ? ' — ' + lhEsc(a.body) : ''}` : lhEsc(a.body)}
-        <div class="kv">${lhEsc(a.author_call)} · ${lhEsc(a.created_at)}${a.kind === 'correction' && a.active == 1 && d.can && d.can.corrections ? ` · <button data-withdraw="${a.id}">withdraw</button>` : ''}</div></div>`).join('');
+        <div class="kv">${lhEsc(a.author_call)} · ${lhEsc(a.created_at)}${a.kind === 'correction' && a.active == 1 && d.can && d.can.corrections ? ` · <button data-withdraw="${Number(a.id)}">withdraw</button>` : ''}</div></div>`).join('');
     const html = `<tr class="lh-detail"><td colspan="6"><div class="lh-dd">
         <div><h5>Transmission</h5>${kv('Mode', e.mode)}${kv(e.mode === 'AllStar' ? 'Node' : 'Talkgroup', e.detail)}${kv('Start (UTC)', e.connected_at)}${kv('End (UTC)', e.disconnected_at || h.end)}${kv('Duration', e.duration_s != null ? fmtDur(e.duration_s) : null)}${kv('End reason', h.end_reason)}${kv('Source radio ID', e.src_id)}${kv('Talker', h.talker_call || h.talker)}${kv('Talker source', e.talker_source || h.talker_source)}${kv('Relayed to', e.relayed_to)}${kv('Carried to', e.carried_to)}</div>
         <div><h5>Node path</h5>${kv('Via', e.via_label || h.via_label)}${kv('Group', (e.group_label || h.group_label) ? `${e.group_label || h.group_label} (${e.group_confidence || h.group_confidence || '?'})` : null)}${d.hub ? kv(`Nodes behind ${e.detail || 'link'}`, behind.length ? `${behind.length}: ${behind.join(', ')}` : 'none') : ''}${heard.length ? kv(`Heard by (${heard.length})`, heard) : ''}${kv('TTN nodes linked then', h.ttn_linked)}${kv('Nodes in hub tree', h.tree ? h.tree.length : null)}${d.error ? `<div class="kv">${lhEsc(d.error)}</div>` : ''}</div>
@@ -503,13 +508,13 @@ function lhCallCell(e) {
         // v18: a remote collector named the node that really keyed behind
         // the link -> "N2KEJ 27233 (link) via 40245"
         if (e.talker_source === 'collector' && e.talker_node && String(e.talker_node) !== String(e.detail)) {
-            return linkTalker(call, e.talker_node, e) + ` <span class="kv">via ${e.detail}</span>`;
+            return linkTalker(call, e.talker_node, e) + ` <span class="kv">via ${lhEsc(e.detail)}</span>`;
         }
         const badge = e.talker_source && !String(e.talker_source).startsWith('collector')
-            ? ` <span class="lh-grp">${e.talker_source}</span>` : '';
+            ? ` <span class="lh-grp">${lhEsc(e.talker_source)}</span>` : '';
         return linkTalker(call, e.detail, e) + badge;
     }
-    return e.callsign ? qrzLink(e.callsign) + (e.talker_source ? ` <span class="lh-grp">${e.talker_source}</span>` : '') : '—';
+    return e.callsign ? qrzLink(e.callsign) + (e.talker_source ? ` <span class="lh-grp">${lhEsc(e.talker_source)}</span>` : '') : '—';
 }
 
 function fmtDur(s) {
@@ -532,7 +537,7 @@ function renderFeed(allEvents) {
     // DESC server-side, so no client-side sort needed here.
     const rows = events.slice(0, lhShown).map(e => {
         const extra = enrichSummary(e);
-        const locHtml = e.location ? `<div class="sub">${e.location}</div>` : '';
+        const locHtml = e.location ? `<div class="sub">${lhEsc(e.location)}</div>` : '';
         const extraHtml = extra ? `<div class="sub">${extra}</div>` : '';
         // v11: DMR/P25 rows relayed from a real AllStar keyup (confirmed
         // live this session as a genuine event-triggered relay through
@@ -554,30 +559,30 @@ function renderFeed(allEvents) {
         // v17: linked non-TTN rows carry their group / behind-count in the
         // "(link)" tooltip instead of on the row.
         const grpHtml = (e.group && !e.link_owner)
-            ? `<div class="sub"><span class="lh-grp ${e.group !== 'ttn' ? 'ext' : ''}">${e.group_label}</span></div>`
+            ? `<div class="sub"><span class="lh-grp ${e.group !== 'ttn' ? 'ext' : ''}">${lhEsc(e.group_label)}</span></div>`
             : '';
         // v15: one transmission = one entry. relayed_to = the bridge passed
         // this AllStar keyup on; carried_to = a digital-side talker reached
         // AllStar (and the other digital mode); relay_unmatched = a bridge
         // relay whose AllStar origin isn't on this page.
-        const originHtml = (e.relayed_to && e.relayed_to.length ? `<span class="lh-grp">Relayed to ${e.relayed_to.join(', ')}</span>` : '')
-            + (e.carried_to && e.carried_to.length ? `<span class="lh-grp">Carried to ${e.carried_to.join(', ')}</span>` : '')
+        const originHtml = (e.relayed_to && e.relayed_to.length ? `<span class="lh-grp">Relayed to ${lhEsc(e.relayed_to.join(', '))}</span>` : '')
+            + (e.carried_to && e.carried_to.length ? `<span class="lh-grp">Carried to ${lhEsc(e.carried_to.join(', '))}</span>` : '')
             + (e.relay_unmatched ? '<div class="sub">Bridge relay — origin not shown</div>' : '');
         const relayHtml = e.relayed_from
-            ? `<div class="sub">Relayed from <a class="call-link" href="http://stats.allstarlink.org/nodeinfo.cgi?node=${encodeURIComponent(e.relayed_from)}" target="_blank" rel="noopener">AllStar node ${e.relayed_from}</a></div>`
+            ? `<div class="sub">Relayed from <a class="call-link" href="http://stats.allstarlink.org/nodeinfo.cgi?node=${encodeURIComponent(e.relayed_from)}" target="_blank" rel="noopener">AllStar node ${lhEsc(e.relayed_from)}</a></div>`
             : (e.relayed_via_link_node
-                ? `<div class="sub">Relayed via EchoLink link node ${e.relayed_via_link_node} — remote station unknown</div>`
+                ? `<div class="sub">Relayed via EchoLink link node ${lhEsc(e.relayed_via_link_node)} — remote station unknown</div>`
                 : '');
         const canDrill = lhAccess.includes('row_drilldown');
         const badges = (e.corrected ? ' <span class="lh-grp">corrected</span>' : '')
-            + (e.note_count ? ` <span class="lh-grp">${e.note_count} note${e.note_count > 1 ? 's' : ''}</span>` : '');
+            + (e.note_count ? ` <span class="lh-grp">${Number(e.note_count)} note${e.note_count > 1 ? 's' : ''}</span>` : '');
         return `
-        <tr${canDrill ? ` class="lh-click" data-key="${escAttr(e.event_key || '')}" data-hub="${e.hub_id || ''}"` : ''}>
-            <td class="mode">${e.mode}${badges}</td>
+        <tr${canDrill ? ` class="lh-click" data-key="${escAttr(e.event_key || '')}" data-hub="${escAttr(e.hub_id || '')}"` : ''}>
+            <td class="mode">${lhEsc(e.mode)}${badges}</td>
             <td class="idcol">${idLink(e)}</td>
-            <td class="via">${viaLabel(e)}</td>
+            <td class="via">${lhEsc(viaLabel(e))}</td>
             <td class="call">${lhCallCell(e)}</td>
-            <td class="ts">${e.connected_at}${e.duration_s != null ? ` <span style="color:var(--t3)">· ${fmtDur(e.duration_s)}</span>` : ''}</td>
+            <td class="ts">${lhEsc(e.connected_at)}${e.duration_s != null ? ` <span style="color:var(--t3)">· ${fmtDur(e.duration_s)}</span>` : ''}</td>
             <td class="desc">${grpHtml}${locHtml}${extraHtml}${originHtml}${relayHtml}</td>
         </tr>`;
     }).join('');
@@ -612,7 +617,7 @@ async function loadRollup() {
         if (!res.ok) return;
         const data = await res.json();
         if (!data.rollup || !data.rollup.length) return;
-        const rows = data.rollup.map(r => `<tr><td class="ts">${r.period}</td><td>${r.group_label}</td><td>${r.sessions}</td><td>${r.talk_minutes}</td><td class="via">${(r.via_nodes || []).join(', ')}</td></tr>`).join('');
+        const rows = data.rollup.map(r => `<tr><td class="ts">${lhEsc(r.period)}</td><td>${lhEsc(r.group_label)}</td><td>${lhEsc(r.sessions)}</td><td>${lhEsc(r.talk_minutes)}</td><td class="via">${lhEsc((r.via_nodes || []).join(', '))}</td></tr>`).join('');
         document.getElementById('lh-rollup').innerHTML = `<h3>Daily rollup by group (operators only)</h3>
           <div class="lh-feed"><table class="lh-table"><thead><tr><th>Day</th><th>Group</th><th>Keyups</th><th>Talk min</th><th>Via</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     } catch (e) { console.error('[lastheard] rollup load failed:', e); }
