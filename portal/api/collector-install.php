@@ -33,14 +33,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         http_response_code(403); echo "ERR the login that made this code may no longer set up node {$row['host_node']}"; exit;
     }
     $tok = bin2hex(random_bytes(24));
-    db_transaction(function () use ($row, $tok) {
-        db_execute("UPDATE lh_collector_enroll SET used_at = NOW(), used_ip = ? WHERE id = ? AND used_at IS NULL",
-                   [$_SERVER['REMOTE_ADDR'] ?? '', $row['id']]);
+    // fix #8 (2026-12-15): the code is spent only if THIS request flipped
+    // used_at. Two nodes racing the same code: the loser gets 403, no token.
+    $won = db_transaction(function () use ($row, $tok) {
+        $n = db_execute("UPDATE lh_collector_enroll SET used_at = NOW(), used_ip = ? WHERE id = ? AND used_at IS NULL AND expires_at > NOW()",
+                        [$_SERVER['REMOTE_ADDR'] ?? '', $row['id']]);
+        if ($n !== 1) {
+            return false;   // nothing else written; the transaction commits empty
+        }
         db_execute("UPDATE lh_collector SET active = 0, revoked_at = NOW() WHERE host_node = ? AND active = 1", [$row['host_node']]);
         $op = db_row("SELECT callsign FROM operators WHERE id = ?", [$row['operator_id']]);
         db_insert('lh_collector', ['host_node' => $row['host_node'], 'label' => ($op['callsign'] ?? '') . ' self-install',
             'operator_id' => $row['operator_id'], 'token_sha256' => hash('sha256', $tok)]);
+        return true;
     });
+    if (!$won) { http_response_code(403); echo "ERR setup code used or expired"; exit; }
     echo "OK $tok";
     exit;
 }
