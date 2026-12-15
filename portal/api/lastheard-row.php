@@ -28,8 +28,15 @@ function lh_row_out(int $code, array $body): void {
     exit;
 }
 
-if (!ttn_lh_can('row_drilldown')) {
+// Fix #7 (2026-12-15): each action checks its own feature only. Reading a
+// row needs row_drilldown; adding a note needs 'notes'; corrections need
+// 'corrections' (checked below). Bobby: notes = monitor (any signed-in login).
+$is_post = $_SERVER['REQUEST_METHOD'] === 'POST';
+if (!$is_post && !ttn_lh_can('row_drilldown')) {
     lh_row_out(403, ['error' => 'sign in to see row detail']);
+}
+if ($is_post && !ttn_lh_can('notes') && !ttn_lh_can('corrections')) {
+    lh_row_out(403, ['error' => 'sign in to add notes']);
 }
 
 $me = function_exists('ttn_current_operator') ? ttn_current_operator() : null;

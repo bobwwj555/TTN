@@ -37,7 +37,7 @@ const TTN_LH_FEATURE_TIER_DEFAULTS = [
     // built now
     'history'          => 'monitor', // Last Heard older than 3 days
     'rollup'           => 'monitor', // daily/weekly per-group counts panel
-    'row_drilldown'    => 'ops',     // source radio ID, node path (via label, nodes behind link, group), which TTN nodes heard it, notes
+    'row_drilldown'    => 'monitor', // fix #7: matches 'notes' (Bobby 2026-12-15) -- source radio ID, node path (via label, nodes behind link, group), which TTN nodes heard it, notes
     // reserved -- gate exists, feature not built yet
     'callsign_history' => 'monitor', // per-callsign history pages
     'notes'            => 'monitor', // add notes to rows (monitor-annotate tier) -- built v2
