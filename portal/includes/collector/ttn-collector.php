@@ -145,7 +145,7 @@ function version_string(Ami $a): string {
 }
 
 // ---- push ---------------------------------------------------------------------------
-function push(string $url, string $token, array $body): bool {
+function push(string $url, string $token, array $body): int {   // fix #5: returns the HTTP code (0 = no answer)
     $json = json_encode($body);
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
@@ -160,7 +160,7 @@ function push(string $url, string $token, array $body): bool {
         foreach ($http_response_header ?? [] as $h) if (preg_match('#^HTTP/\S+ (\d+)#', $h, $m)) $code = (int)$m[1];
     }
     if ($code !== 200) out("push HTTP $code: " . substr((string)$r, 0, 200));
-    return $code === 200;
+    return (int)$code;
 }
 
 // ---- main ---------------------------------------------------------------------------
@@ -175,7 +175,7 @@ if ($CHECK) {
     $x = xstat($ami, $NODE);
     out('XStat ' . ($x['raw_ok'] ? 'ok' : 'FAILED') . '; local RX keyed: ' . ($x['rx'] ? 'yes' : 'no')
         . '; direct links: ' . ($x['links'] === null ? 'RPT_ALINKS not reported' : (implode(', ', array_keys($x['links'])) ?: 'none')));
-    $ok = push($URL, $TOKEN, ['version' => $ver, 'banner' => $ami->banner, 'sent_ts' => microtime(true), 'keys' => []]);
+    $ok = push($URL, $TOKEN, ['version' => $ver, 'banner' => $ami->banner, 'sent_ts' => microtime(true), 'keys' => []]) === 200;
     out('heartbeat to ' . $URL . ': ' . ($ok ? 'accepted' : 'FAILED'));
     exit($ok ? 0 : 1);
 }
@@ -185,6 +185,11 @@ $queue = is_readable(QUEUE) ? (json_decode(file_get_contents(QUEUE), true) ?: []
 $open = [];            // source => start_ts
 $prevRx = null; $prevLinks = null;
 $lastPush = 0; $lastBeat = 0;
+// fix #5 (2026-12-14): after a failed push, wait before the next one --
+// 5 s, 10, 20 ... up to 5 min. A 401/403 (token removed or replaced on the
+// portal) pauses pushes for 1 hour; keys keep queuing (newest 5000 kept).
+// Reinstalling from My Collectors restarts the service with a new token.
+$nextPush = 0; $fails = 0;
 out("collecting for node $NODE, push to $URL");
 while (true) {
     try {
@@ -216,11 +221,23 @@ while (true) {
     }
     $prevLinks = $state;
 
-    if (($queue && $now - $lastPush >= 5) || $now - $lastBeat >= 60) {
+    if ($now >= $nextPush && (($queue && $now - $lastPush >= 5) || $now - $lastBeat >= 60)) {
         $batch = array_slice($queue, 0, 500);
-        if (push($URL, $TOKEN, ['version' => $ver, 'banner' => $ami->banner, 'sent_ts' => microtime(true), 'keys' => $batch])) {
+        $code = push($URL, $TOKEN, ['version' => $ver, 'banner' => $ami->banner, 'sent_ts' => microtime(true), 'keys' => $batch]);
+        if ($code === 200) {
             $queue = array_slice($queue, count($batch));
             $lastBeat = $now;
+            if ($fails) out("push ok again after $fails failed tries");
+            $fails = 0; $nextPush = 0;
+        } elseif ($code === 401 || $code === 403) {
+            $fails++;
+            $nextPush = $now + 3600;
+            out("portal refused this node's token (HTTP $code) -- pausing pushes 1 hour. Reinstall from My Collectors if this node should report.");
+        } else {
+            $fails++;
+            $wait = min(300, 5 * (2 ** min($fails - 1, 6)));
+            $nextPush = $now + $wait;
+            out("push failed ($fails in a row) -- next try in {$wait} s");
         }
         $lastPush = $now;
         if (count($queue) > 5000) $queue = array_slice($queue, -5000);   // portal down for hours: keep newest
