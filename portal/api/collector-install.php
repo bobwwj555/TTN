@@ -89,6 +89,17 @@ ExecStart=/usr/bin/env php /usr/local/bin/ttn-collector
 Restart=always
 RestartSec=15
 Nice=10
+# fix #19 (2026-12-15): sandboxed. Still root, because the AMI login it reads
+# (Allmon/Supermon ini) is root-only on many HamVoIP/ASL builds -- but it
+# can't gain privileges and can write only its own queue folder.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ttn-collector
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
