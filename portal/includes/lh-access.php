@@ -133,12 +133,26 @@ function ttn_lh_public_events(array $events): array {
     if (ttn_lh_can('row_drilldown')) {
         return $events;
     }
-    $drill = ['src_id', 'behind_count', 'via_label', 'group_confidence', 'hub_id', 'note_count'];   // talker_node public since v3 (node numbers are public)
-    foreach ($events as &$e) {
-        foreach ($drill as $k) {
-            unset($e[$k]);
+    // Fix #6 (2026-12-14): ALLOW-list. Only these fields leave the server
+    // for a public visitor; anything a query adds later stays private until
+    // it's listed here. None of these is an IP address or a raw conn-log
+    // column (no src_id, rpt_id, color_code, slot, hub/session ids).
+    static $pub = ['mode', 'callsign', 'detail', 'location', 'connected_at', 'disconnected_at', 'duration_s',
+        'group', 'group_label', 'link_owner', 'talker_source', 'talker_node',
+        'relayed_to', 'carried_to', 'relayed_from', 'relayed_via_link_node', 'relay_unmatched',
+        'event_key', 'corrected'];
+    // enrichment: public directory data only (radioid.net, AllStarLink node
+    // list); QRZ is subscriber data and never public.
+    static $pub_enrich = ['radioid' => ['name', 'city', 'state'], 'allstarlink' => ['freq', 'ctcss']];
+    $out = [];
+    foreach ($events as $e) {
+        $p = array_intersect_key($e, array_flip($pub));
+        foreach ($pub_enrich as $src => $fields) {
+            if (!empty($e['enrich'][$src]) && is_array($e['enrich'][$src])) {
+                $p['enrich'][$src] = array_intersect_key($e['enrich'][$src], array_flip($fields));
+            }
         }
+        $out[] = $p;
     }
-    unset($e);
-    return $events;
+    return $out;
 }
