@@ -885,7 +885,7 @@ function ttn_lastheard_enrich_events(array &$events): void {
         if (empty($e['enrich']['radioid']['name']) && !empty($e['callsign'])
             && function_exists('ttn_qrz_cached') && function_exists('ttn_lh_can') && ttn_lh_can('qrz')) {
             try {
-                $q = ttn_qrz_cached((string)$e['callsign']);
+                $q = ttn_qrz_cached((string)$e['callsign'], false);   // fix #10: cache only; ttn-qrz-warm.timer fills it
                 if ($q) {
                     $e['enrich']['qrz'] = $q;
                 }

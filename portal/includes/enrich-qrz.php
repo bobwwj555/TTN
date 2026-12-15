@@ -72,13 +72,21 @@ function ttn_qrz_normalize(string $call): ?string {
     return preg_match('/^(?=.*\d)[A-Z0-9]{3,7}$/', $c) && !ctype_digit($c) ? $c : null;
 }
 
-function ttn_qrz_cached(string $call, bool $may_fetch = true): ?array {
+/** fix #10: one QRZ lookup into the cache, no per-request budget (cron only). */
+function ttn_qrz_fetch_into_cache(string $call): ?array {
+    $c = ttn_qrz_normalize($call);
+    if ($c === null) return null;
+    db_execute("DELETE FROM lh_qrz_cache WHERE callsign = ?", [$c]);   // force past the TTL check
+    return ttn_qrz_cached($c, true, true);
+}
+
+function ttn_qrz_cached(string $call, bool $may_fetch = true, bool $no_budget = false): ?array {
     static $fetched = 0, $memo = [];
     $c = ttn_qrz_normalize($call);
     if ($c === null) {
         return null;
     }
-    if (array_key_exists($c, $memo)) {
+    if (!$no_budget && array_key_exists($c, $memo)) {
         return $memo[$c];
     }
     try {
@@ -87,7 +95,7 @@ function ttn_qrz_cached(string $call, bool $may_fetch = true): ?array {
         return $memo[$c] = null;               // table not created yet
     }
     $fresh = $row && (time() - (int)$row['t']) < ($row['found'] ? TTN_QRZ_TTL_FOUND : TTN_QRZ_TTL_MISSING);
-    if (!$fresh && $may_fetch && $fetched < TTN_QRZ_FETCH_PER_REQUEST && ttn_qrz_session_ok()
+    if (!$fresh && $may_fetch && ($no_budget || $fetched < TTN_QRZ_FETCH_PER_REQUEST) && ttn_qrz_session_ok()
         && ttn_qrz_credentials()[0]) {
         $fetched++;
         $GLOBALS['ttn_qrz_error'] = false;
