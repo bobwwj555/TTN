@@ -31,8 +31,30 @@
  */
 
 define('TTN_QRZ_CRED_FILE', '/etc/ttn/qrz_credentials.ini');   // old location, still read as a fallback
-define('TTN_QRZ_SESSION_CACHE', '/tmp/ttn_qrz_session.json');
-define('TTN_QRZ_FAIL_MARK', '/tmp/ttn_qrz_login_failed');      // v2: back off 15 min after a failed login
+// fix #9 (2026-12-15): out of /tmp, into a private dir owned by the web user.
+define('TTN_QRZ_STATE_DIR', '/var/lib/ttn/qrz');                 // www-data, 0700
+define('TTN_QRZ_SESSION_CACHE', TTN_QRZ_STATE_DIR . '/session.json');
+define('TTN_QRZ_FAIL_MARK', TTN_QRZ_STATE_DIR . '/login_failed'); // v2: back off 15 min after a failed login
+
+/** Write a QRZ state file 0600, owned like its directory (so a root CLI run can't lock out www-data). */
+function ttn_qrz_state_write(string $path, string $data): void {
+    if (!is_dir(TTN_QRZ_STATE_DIR) || !is_writable(TTN_QRZ_STATE_DIR)) {
+        static $warned = false;
+        if (!$warned) { error_log('[qrz] ' . TTN_QRZ_STATE_DIR . ' missing or not writable -- session not cached'); $warned = true; }
+        return;
+    }
+    $tmp = $path . '.' . getmypid() . '.tmp';
+    $old = umask(0077);
+    $ok = @file_put_contents($tmp, $data) !== false;
+    umask($old);
+    if (!$ok) return;
+    @chmod($tmp, 0600);
+    if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+        $st = @stat(TTN_QRZ_STATE_DIR);
+        if ($st) { @chown($tmp, $st['uid']); @chgrp($tmp, $st['gid']); }
+    }
+    @rename($tmp, $path);
+}
 define('TTN_QRZ_TTL_FOUND', 30 * 86400);
 define('TTN_QRZ_TTL_MISSING', 7 * 86400);
 define('TTN_QRZ_FETCH_PER_REQUEST', 5);                        // new QRZ lookups per page load, at most
@@ -143,7 +165,7 @@ function ttn_qrz_get_session_key(bool $force_relogin = false): ?string {
     $ctx = stream_context_create(['http' => ['timeout' => 5, 'user_agent' => 'TTN-Portal/1.0']]);
     $xml = @file_get_contents($url, false, $ctx);
     if ($xml === false) {
-        @touch(TTN_QRZ_FAIL_MARK);
+        ttn_qrz_state_write(TTN_QRZ_FAIL_MARK, (string)time());
         return null;
     }
 
@@ -151,12 +173,12 @@ function ttn_qrz_get_session_key(bool $force_relogin = false): ?string {
     $key = (string)($parsed->Session->Key ?? '');
     if (!$key) {
         error_log('[qrz] login failed: ' . (string)($parsed->Session->Error ?? 'unknown error'));
-        @touch(TTN_QRZ_FAIL_MARK);
+        ttn_qrz_state_write(TTN_QRZ_FAIL_MARK, (string)time());
         return null;
     }
     @unlink(TTN_QRZ_FAIL_MARK);
 
-    @file_put_contents(TTN_QRZ_SESSION_CACHE, json_encode(['key' => $key, 'obtained_at' => time()]));
+    ttn_qrz_state_write(TTN_QRZ_SESSION_CACHE, json_encode(['key' => $key, 'obtained_at' => time()]));
     return $key;
 }
 
