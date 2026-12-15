@@ -129,6 +129,10 @@ unset($ttn_enrich_file, $ttn_enrich_path);
 
 require_once __DIR__ . '/includes/lastheard-query.php';
 require_once __DIR__ . '/includes/lh-access.php';   // v14: public vs login split
+// fix #11 (2026-12-15): the response differs by login, so no browser or
+// proxy may cache it or hand one viewer's copy to another.
+header('Cache-Control: private, no-store, max-age=0');
+header('Vary: Cookie');
 
 $events = ttn_lh_public_events(ttn_lh_feed_events(3));
 $lh_access = ttn_lh_allowed_features();

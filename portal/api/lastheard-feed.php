@@ -62,6 +62,10 @@ require_once __DIR__ . '/../includes/lastheard-query.php';
 require_once __DIR__ . '/../includes/lh-access.php';   // v8: tier gate
 
 header('Content-Type: application/json');
+// fix #11 (2026-12-15): the response differs by login, so no browser or
+// proxy may cache it or hand one viewer's copy to another.
+header('Cache-Control: private, no-store, max-age=0');
+header('Vary: Cookie');
 
 // v8 (2026-12-13 23:20): public = 3 days; older needs the 'history' tier;
 // drill-down fields only with 'row_drilldown'; rollup with 'rollup'.

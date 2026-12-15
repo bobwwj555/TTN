@@ -21,6 +21,10 @@ require_once __DIR__ . '/../includes/lastheard-query.php';
 require_once __DIR__ . '/../includes/lh-access.php';
 
 header('Content-Type: application/json');
+// fix #11 (2026-12-15): the response differs by login, so no browser or
+// proxy may cache it or hand one viewer's copy to another.
+header('Cache-Control: private, no-store, max-age=0');
+header('Vary: Cookie');
 
 function lh_row_out(int $code, array $body): void {
     http_response_code($code);
